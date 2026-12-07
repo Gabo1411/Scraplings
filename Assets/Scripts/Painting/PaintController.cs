@@ -181,8 +181,13 @@ namespace CardboardPets.Painting
             tab = t;
         }
 
+        // Tras guardar un accesorio se limpia el borrador; sin esto OnDestroy guardaría su lienzo como la
+        // pintura de la criatura (ya no sería "contexto accesorio") y la criatura saldría pintada igual.
+        bool skipSaveOnLeave;
+
         void SaveToStore()
         {
+            if (skipSaveOnLeave) return;
             if (sampleIndex == 0 && canvas != null) ActiveWork.SavePaint(canvas.Layer, canvas.Size, canvas.Texture);
         }
 
@@ -443,6 +448,8 @@ namespace CardboardPets.Painting
             face.name = "AccessoryFace";
             AccessoryStore.Add(source, accessoryName, face, AccessoryDraft.Thickness);
             AccessoryDraft.Clear();
+            skipSaveOnLeave = true;
+            SaveSystem.Save();
             SceneManager.LoadScene(SceneNames.Personalizar);
         }
 
@@ -516,6 +523,7 @@ namespace CardboardPets.Painting
                 data.Accessories.Add(c);
             }
             SaveToStore();
+            SaveSystem.Save();
             SceneManager.LoadScene(SceneNames.Mesa);
         }
 

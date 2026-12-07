@@ -305,6 +305,159 @@ namespace CardboardPets.EditorTools
                 AccessoryStore.ClearPlaced();
             }
 
+            // 9) Guardado local y tacho de basura
+            {
+                string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "cardboardpets_test_" + System.Guid.NewGuid().ToString("N"));
+                var sq = new List<Vector2> { new(-1, 0), new(1, 0), new(1, 2), new(-1, 2) };
+                var poly = PolygonUtils.NormalizeToBase(sq, CreatureStore.StandardSize);
+
+                // Partimos de cero: los bloques anteriores dejaron accesorios en la bandeja.
+                CreatureStore.Restore(new List<CreatureData>(), 0);
+                AccessoryStore.Restore(new List<AccessoryData>(), 0);
+
+                var accData = AccessoryStore.Add(Star(), "Estrella guardada", CardboardTextures.CreateTinted(Color.green, 64, 2), 0.09f);
+                var withFace = CreatureStore.Add(poly, CardboardTextures.CreateTinted(Color.magenta, 64, 3), 0.25f, "Bobi");
+                withFace.HasPosition = true;
+                withFace.Position = new Vector3(1.5f, 0f, -2f);
+                withFace.Accessories.Add(new PlacedAccessory
+                {
+                    Data = accData, Position = new Vector3(0.2f, 1f, -0.3f), Rotation = Quaternion.Euler(0f, 0f, 30f), Scale = new Vector3(1f, 2f, 1f)
+                });
+                var plainOne = CreatureStore.Add(poly, null, 0.25f);
+
+                Check("guardado: escribe el archivo", SaveSystem.SaveTo(dir) && System.IO.File.Exists(System.IO.Path.Combine(dir, "game.json")));
+                string wantId = withFace.Id, wantAccId = accData.Id;
+                int pngs = System.IO.Directory.GetFiles(dir, "*.png").Length;
+                Check("guardado: una textura por pintura (criatura + accesorio)", pngs == 2, $"({pngs})");
+
+                CreatureStore.Restore(new List<CreatureData>(), 0);
+                AccessoryStore.Restore(new List<AccessoryData>(), 0);
+                Check("guardado: la memoria quedó vacía antes de cargar", CreatureStore.Count == 0 && AccessoryStore.Library.Count == 0);
+
+                Check("guardado: carga el archivo", SaveSystem.LoadFrom(dir));
+                Check("guardado: criaturas y accesorios recuperados", CreatureStore.Count == 2 && AccessoryStore.Library.Count == 1);
+                var back = CreatureStore.All[0];
+                Check("guardado: nombre, forma y posición", back.Id == wantId && back.Name == "Bobi" && back.Polygon.Length == poly.Count &&
+                      back.HasPosition && Vector3.Distance(back.Position, new Vector3(1.5f, 0f, -2f)) < 1e-4f);
+                Check("guardado: la pintura vuelve del PNG", back.Face != null && back.Face.width == 64);
+                Check("guardado: criatura sin pintura sigue sin pintura", CreatureStore.All[1].Face == null);
+                var accBack = AccessoryStore.Library[0];
+                Check("guardado: accesorio con pintura, grosor y miniatura",
+                      accBack.Id == wantAccId && accBack.Face != null && Mathf.Abs(accBack.Thickness - 0.09f) < 1e-5f && accBack.Thumb != null);
+                Check("guardado: el accesorio pegado se reconecta con su dato",
+                      back.Accessories.Count == 1 && back.Accessories[0].Data == accBack &&
+                      Vector3.Distance(back.Accessories[0].Scale, new Vector3(1f, 2f, 1f)) < 1e-4f &&
+                      Quaternion.Angle(back.Accessories[0].Rotation, Quaternion.Euler(0f, 0f, 30f)) < 0.1f);
+
+                // Tirar una criatura a la basura: se quita del almacén y su PNG se limpia al guardar
+                CreatureStore.Remove(back);
+                SaveSystem.SaveTo(dir);
+                Check("guardado: lo borrado no vuelve y su PNG se limpia",
+                      CreatureStore.Count == 1 && System.IO.Directory.GetFiles(dir, "*.png").Length == 1);
+
+                // Archivo dañado: no revienta y conserva una copia
+                System.IO.File.WriteAllText(System.IO.Path.Combine(dir, "game.json"), "{ esto no es json válido");
+                Check("guardado: un archivo dañado no se carga", !SaveSystem.LoadFrom(dir));
+
+                CreatureStore.Restore(new List<CreatureData>(), 0);
+                AccessoryStore.Restore(new List<AccessoryData>(), 0);
+                try { System.IO.Directory.Delete(dir, true); } catch { }
+
+                // Cesto de la interfaz: zona, apertura sincronizada con la tirada
+                var hit = TrashBin.HitRect(1280f, 720f);
+                var drawn = TrashBin.GuiRect(1280f, 720f);
+                Check("cesto: abajo a la derecha de la pantalla", drawn.xMax <= 1280f && drawn.yMax <= 720f && drawn.center.x > 1100f && drawn.center.y > 560f);
+                Check("cesto: la zona de suelta contiene al dibujo y no al centro de la pantalla",
+                      hit.Contains(drawn.center) && !hit.Contains(new Vector2(640f, 360f)));
+                var px = TrashBin.CenterScreenPixels(1280f, 720f, 1f);
+                Check("cesto: su centro en píxeles está abajo a la derecha (origen abajo-izquierda)", px.x > 1100f && px.y < 160f, $"({px})");
+                Check("cesto: la tapa está abierta al soltar y cerrada justo al terminar la tirada",
+                      TrashBin.OpenFromProgress(0f) > 0.999f && TrashBin.OpenFromProgress(0.5f) > 0.999f &&
+                      TrashBin.OpenFromProgress(1f) < 0.001f && TrashBin.OpenFromProgress(0.9f) < TrashBin.OpenFromProgress(0.8f));
+                var bin = new TrashBin();
+                bin.Tick(0f, true, -1f, true);
+                Check("cesto: se abre al pasar una criatura agarrada", bin.Open > 0.99f);
+                bin.Tick(0f, false, 0.95f, false);
+                Check("cesto: durante la tirada la tapa sigue a la criatura", Mathf.Abs(bin.Open - TrashBin.OpenFromProgress(0.95f)) < 1e-4f);
+                bin.Tick(0f, false, 1f, false);
+                Check("cesto: cerrado cuando la criatura terminó de caer", bin.Open < 0.001f);
+                bin.Destroy();
+
+                // Tirar una criatura: vuela al punto indicado y desaparece en TrashDuration
+                var ctx = new FakeTable { mat = new Rect(-5f, -3f, 10f, 6f) };
+                var plain = CardboardTextures.LitMaterial(null);
+                var data = CreatureStore.Add(poly, null, 0.25f);
+                var go = new GameObject("TrashTestCreature");
+                var actor = go.AddComponent<CreatureActor>();
+                actor.Init(data, ctx, plain, plain, 0.5f);
+                actor.SpawnAt(Vector2.zero, false);
+                actor.Grab(1.4f);
+                var targetPoint = new Vector3(8f, 3f, 6f);
+                actor.Trash(() => targetPoint);
+                bool gone = false; float t = 0f, lastProgress = -1f; bool monotonic = true;
+                for (int i = 0; i < 240 && !gone; i++)
+                {
+                    actor.Tick(1f / 60f); t += 1f / 60f;
+                    if (actor.TrashProgress + 1e-5f < lastProgress) monotonic = false;
+                    lastProgress = actor.TrashProgress;
+                    gone = actor.IsGone;
+                }
+                Check("cesto: la criatura tirada desaparece en exactamente su duración", gone && Mathf.Abs(t - CreatureActor.TrashDuration) < 0.05f, $"(t={t:0.00})");
+                Check("cesto: el progreso avanza sin retroceder", monotonic);
+                Check("cesto: ya no se puede agarrar", !go.GetComponent<BoxCollider>().enabled);
+                Object.DestroyImmediate(go);
+
+                // Caída al suelo: se vuelca de frente o de espaldas, queda tendida, reaparece en la mesa igual y se levanta
+                foreach (float side in new[] { -1f, 1f })
+                {
+                    var d2 = CreatureStore.Add(poly, null, 0.25f);
+                    var g2 = new GameObject("FloorTestCreature");
+                    var a2 = g2.AddComponent<CreatureActor>();
+                    a2.Init(d2, ctx, plain, plain, 0.5f);
+                    a2.SpawnAt(new Vector2(7f, 5f), false);
+                    a2.Grab(1.4f);
+                    for (int i = 0; i < 30; i++) a2.Tick(1f / 60f);
+                    a2.FallToFloor(side, new Rect(-19f, -17f, 38f, 34f));
+                    Check("suelo: no se puede agarrar mientras cae", !a2.CanBeGrabbed && a2.CurrentMode == CreatureActor.Mode.FloorFall);
+
+                    float tt = 0f; bool lying = false;
+                    float startY = a2.transform.position.y, maxY = startY, tiltAtApex = 0f; bool wasRising = false, apexSeen = false;
+                    for (int i = 0; i < 400 && !lying; i++)
+                    {
+                        a2.Tick(1f / 60f); tt += 1f / 60f;
+                        float y = a2.transform.position.y;
+                        if (y > startY + 0.05f) wasRising = true;                                    // rebota hacia arriba al soltarla
+                        if (y > maxY) maxY = y; else if (wasRising && !apexSeen) { apexSeen = true; tiltAtApex = Mathf.Abs(a2.LieAngle); }
+                        lying = a2.CurrentMode == CreatureActor.Mode.FloorLying;
+                    }
+                    Check($"suelo ({side:+0;-0}): rebota ligeramente antes de caer", wasRising && maxY - startY > 0.2f && maxY - startY < 1.2f, $"(sube {maxY - startY:0.00})");
+                    Check("suelo: en la cima ya se inclina hacia su lado, aún lejos de estar tendida", tiltAtApex > 5f && tiltAtApex < 40f, $"({tiltAtApex:0.0}°)");
+                    Check($"suelo ({side:+0;-0}): queda tendida en el suelo", lying && tt < 1.8f && Mathf.Abs(a2.LieAngle - side * 90f) < 0.5f,
+                          $"(t={tt:0.00}, ángulo={a2.LieAngle:0.0})");
+                    Check("suelo: está por debajo de la mesa", a2.transform.position.y < ctx.SurfaceY - 1f, $"(y={a2.transform.position.y:0.00})");
+
+                    float w = 0f;
+                    while (!a2.ReadyToRespawn && w < 3f) { a2.Tick(1f / 60f); w += 1f / 60f; }
+                    Check("suelo: pasado un momento está lista para reaparecer", a2.ReadyToRespawn && w > 0.5f, $"(w={w:0.00})");
+
+                    a2.AppearOnTable(new Vector2(0.5f, 0f));
+                    Check("mesa: reaparece tendida con la misma pose", a2.CurrentMode == CreatureActor.Mode.Lying && Mathf.Abs(a2.LieAngle - side * 90f) < 0.5f);
+
+                    float u = 0f; bool wasStanding = false;
+                    while (a2.CurrentMode != CreatureActor.Mode.Idle && u < 8f)
+                    {
+                        a2.Tick(1f / 60f); u += 1f / 60f;
+                        if (a2.CurrentMode == CreatureActor.Mode.StandUp) wasStanding = true;
+                    }
+                    Check("mesa: se para de forma simple (sin la animación larga de levantarse)",
+                          wasStanding && a2.CurrentMode == CreatureActor.Mode.Idle && Mathf.Abs(a2.LieAngle) < 0.01f && u < 1.4f, $"(t={u:0.00})");
+                    Check("mesa: ya de pie se puede agarrar", a2.CanBeGrabbed && go == null || a2.CanBeGrabbed);
+                    Object.DestroyImmediate(g2);
+                }
+                Object.DestroyImmediate(plain);
+                CreatureStore.Clear();
+            }
+
             sb.AppendLine(fails == 0 ? "RESULTADO: todo OK" : $"RESULTADO: {fails} FALLOS");
             Debug.Log(sb.ToString());
             if (Application.isBatchMode) EditorApplication.Exit(fails == 0 ? 0 : 1);

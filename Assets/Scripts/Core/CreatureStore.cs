@@ -6,6 +6,7 @@ namespace CardboardPets.Core
     /// <summary>Una criatura finalizada: forma, pintura y última posición en la mesa.</summary>
     public class CreatureData
     {
+        public string Id = System.Guid.NewGuid().ToString("N");     // identifica la criatura en el guardado
         public string Name;
         public Vector2[] Polygon;        // CCW, base en y=0, centrada en x, dimensión mayor = CreatureStore.StandardSize
         public Texture2D Face;           // textura del frente (null = cartón liso)
@@ -25,6 +26,7 @@ namespace CardboardPets.Core
 
         public static IReadOnlyList<CreatureData> All => items;
         public static int Count => items.Count;
+        public static int Counter => counter;
 
         /// <summary>Nombre que se propone a la próxima criatura.</summary>
         public static string NextDefaultName() => "Criatura " + (counter + 1);
@@ -41,6 +43,24 @@ namespace CardboardPets.Core
             };
             items.Add(data);
             return data;
+        }
+
+        /// <summary>Quita una criatura (por ejemplo, al tirarla a la basura) y libera su textura.</summary>
+        public static void Remove(CreatureData data)
+        {
+            if (data == null || !items.Remove(data)) return;
+            if (data.Face != null)
+            {
+                if (Application.isPlaying) Object.Destroy(data.Face); else Object.DestroyImmediate(data.Face);
+            }
+        }
+
+        /// <summary>Reemplaza el contenido (al cargar una partida guardada).</summary>
+        public static void Restore(IEnumerable<CreatureData> loaded, int savedCounter)
+        {
+            Clear();
+            items.AddRange(loaded);
+            counter = Mathf.Max(savedCounter, items.Count);
         }
 
         public static void Clear()

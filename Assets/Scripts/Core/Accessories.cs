@@ -8,6 +8,7 @@ namespace CardboardPets.Core
     {
         public const float DefaultThickness = 0.25f / 3f;     // relativo a la dimensión mayor (= 1); igual que el cuerpo (0.25 sobre 3)
 
+        public string Id = System.Guid.NewGuid().ToString("N");     // identifica el accesorio en el guardado
         public string Name;
         public Vector2[] Polygon;            // CCW, centrado en el centro de su caja, dimensión mayor = 1
         public float Thickness = DefaultThickness;
@@ -42,6 +43,16 @@ namespace CardboardPets.Core
         public static List<PlacedAccessory> Placed => placed;
 
         public static string NextDefaultName() => "Accesorio " + (counter + 1);
+        public static int Counter => counter;
+
+        /// <summary>Reemplaza la bandeja (al cargar una partida guardada) y rehace las miniaturas.</summary>
+        public static void Restore(IEnumerable<AccessoryData> loaded, int savedCounter)
+        {
+            library.Clear();
+            placed.Clear();
+            foreach (var d in loaded) { d.Thumb = AccessoryThumb.Build(d); library.Add(d); }
+            counter = Mathf.Max(savedCounter, library.Count);
+        }
 
         /// <summary>Normaliza el polígono (centro de su caja en el origen, mayor dimensión 1) y guarda el accesorio.</summary>
         public static AccessoryData Add(IList<Vector2> polygon, string name = null, Texture2D face = null, float thickness = AccessoryData.DefaultThickness)

@@ -40,6 +40,9 @@ namespace CardboardPets.Table
 
         // agarrar
         CreatureActor held;
+        TrashBin bin;                      // cesto de la interfaz (abajo a la derecha)
+        float saveTimer;
+        float lastFallSide = 1f;
         GameCursor cursor;
         bool CursorOverCreature;          // para animar el cursor
 
@@ -61,6 +64,7 @@ namespace CardboardPets.Table
 
             // Sala de estar con sol entrando por la ventana (configura también la luz y el ambiente).
             RoomBuilder.Build(transform, FindFirstObjectByType<Light>());
+            bin = new TrashBin();
 
             cursor = new GameCursor();
             cursor.Hide();
@@ -179,6 +183,34 @@ namespace CardboardPets.Table
             foreach (var a in actors) if (a != null) Destroy(a.gameObject);
             actors.Clear();
             CreatureStore.Clear();
+            SaveSystem.Save();
+        }
+
+        /// <summary>Guarda posiciones y partida completa en disco.</summary>
+        void SaveNow()
+        {
+            SavePositions();
+            SaveSystem.Save();
+            saveTimer = 0f;
+        }
+
+        /// <summary>Quita de la mesa (y del guardado) las criaturas que ya cayeron al tacho.</summary>
+        void RemoveTrashed()
+        {
+            bool removed = false;
+            for (int i = actors.Count - 1; i >= 0; i--)
+            {
+                var a = actors[i];
+                if (a != null && !a.IsGone) continue;
+                if (a != null)
+                {
+                    CreatureStore.Remove(a.Data);
+                    Destroy(a.gameObject);
+                }
+                actors.RemoveAt(i);
+                removed = true;
+            }
+            if (removed) SaveNow();
         }
 
         void SavePositions()
@@ -187,14 +219,22 @@ namespace CardboardPets.Table
             {
                 if (a == null || a.Data == null) continue;
                 a.Data.HasPosition = true;
-                a.Data.Position = new Vector3(a.Ground.x, 0f, a.Ground.y);
+                // Si estaba en el suelo o tendida, se guarda en el centro de la mesa (vuelve de pie).
+                Vector2 g = a.IsDownOrAway ? Vector2.zero : a.Ground;
+                a.Data.Position = new Vector3(g.x, 0f, g.y);
             }
         }
 
         void OnDestroy()
         {
+            // Lo que estaba cayendo al cesto ya está descartado: no debe volver en la próxima partida.
+            foreach (var a in actors)
+                if (a != null && a.CurrentMode == CreatureActor.Mode.Trashed) CreatureStore.Remove(a.Data);
             SavePositions();
+            SaveSystem.Save();
             if (cursor != null) cursor.Destroy();
+            if (bin != null) bin.Destroy();
+            Cursor.visible = true;
         }
 
         // ITableContext
@@ -246,10 +286,35 @@ namespace CardboardPets.Table
 
         float GuiScale() => Mathf.Max(1f, Screen.height / 720f);
 
+        Vector2 MouseGui()
+        {
+            return new Vector2(Input.mousePosition.x, Screen.height - Input.mousePosition.y) / GuiScale();
+        }
+
+        Vector2 GuiSize() => new Vector2(Screen.width, Screen.height) / GuiScale();
+
+        /// <summary>El panel de la izquierda (y el cesto, mientras no se sostiene nada) bloquean la cámara y el agarre.</summary>
         bool PointerOverPanel()
         {
-            Vector2 gui = new Vector2(Input.mousePosition.x, Screen.height - Input.mousePosition.y) / GuiScale();
-            return panelRect.Contains(gui);
+            Vector2 gui = MouseGui();
+            if (panelRect.Contains(gui)) return true;
+            Vector2 size = GuiSize();
+            return held == null && TrashBin.HitRect(size.x, size.y).Contains(gui);
+        }
+
+        /// <summary>¿El cursor está sobre la zona del cesto (abajo a la derecha de la pantalla)?</summary>
+        bool CursorOverBin()
+        {
+            Vector2 size = GuiSize();
+            return TrashBin.HitRect(size.x, size.y).Contains(MouseGui());
+        }
+
+        /// <summary>Punto del mundo (a la profundidad dada) que se ve sobre el centro del cesto: hacia ahí vuela lo que se tira.</summary>
+        Vector3 BinWorldTarget(float depth)
+        {
+            Vector2 size = GuiSize();
+            Vector2 px = TrashBin.CenterScreenPixels(size.x, size.y, GuiScale());
+            return cam.ScreenPointToRay(new Vector3(px.x, px.y, 0f)).GetPoint(depth);
         }
 
         void Update()
@@ -262,7 +327,36 @@ namespace CardboardPets.Table
 
             foreach (var a in actors) if (a != null) a.Tick(dt);
             Separate(dt);
+            RespawnFallen();
+            TickBin(dt);
+            RemoveTrashed();
             ApplyCamera(dt);
+
+            saveTimer += dt;
+            if (saveTimer > 30f) SaveNow();                        // guardado automático cada tanto
+        }
+
+        /// <summary>Las que cayeron al suelo y ya pasaron su tiempo reaparecen tendidas sobre la mesa, igual que cayeron.</summary>
+        void RespawnFallen()
+        {
+            foreach (var a in actors)
+            {
+                if (a == null || !a.ReadyToRespawn) continue;
+                SmokePuff.Spawn(a.transform.position + Vector3.up * 0.2f, 0.9f);             // desaparece del suelo...
+                Vector2 pos = actors.Count > 1 ? Random.insideUnitCircle * 1.2f : Vector2.zero;
+                a.AppearOnTable(pos);                                                         // ...y aparece en la mesa
+                SmokePuff.Spawn(new Vector3(pos.x, SurfaceY + 0.3f, pos.y), 1f);
+            }
+        }
+
+        /// <summary>El cesto: tapa sincronizada con la tirada de la criatura que se está descartando.</summary>
+        void TickBin(float dt)
+        {
+            float progress = -1f;
+            foreach (var a in actors)
+                if (a != null && a.CurrentMode == CreatureActor.Mode.Trashed) { progress = Mathf.Max(progress, a.TrashProgress); }
+            bool hovering = held != null && CursorOverBin();
+            bin.Tick(dt, hovering, progress, held != null);
         }
 
         void HandleCamera(float dt, bool overUi)
@@ -319,11 +413,11 @@ namespace CardboardPets.Table
                 if (!overUi && Physics.Raycast(ray, out RaycastHit hit, 100f))
                     under = hit.collider.GetComponentInParent<CreatureActor>();
 
+                if (under != null && !under.CanBeGrabbed) under = null;               // tendidas o cayendo: no se agarran
                 foreach (var a in actors) if (a != null) a.Hovered = a == under;
                 CursorOverCreature = under != null;
 
-                if (under != null && Input.GetMouseButtonDown(0) &&
-                    under.CurrentMode != CreatureActor.Mode.Spawning)
+                if (under != null && Input.GetMouseButtonDown(0))
                 {
                     held = under;
                     held.Hovered = false;
@@ -333,6 +427,10 @@ namespace CardboardPets.Table
             }
 
             CursorOverCreature = true;
+
+            // ¿El cursor está sobre el cesto de la pantalla (abajo a la derecha)?
+            bool overTrash = CursorOverBin();
+
             if (Input.GetMouseButton(0))
             {
                 // Se agarra por el punto más alto: ese punto sigue al cursor y la criatura cuelga debajo.
@@ -341,16 +439,25 @@ namespace CardboardPets.Table
             else
             {
                 Vector2 at = held.Ground;
-                if (topRect.Contains(at))
+                if (overTrash)
+                {
+                    // Se tira: vuela hacia el cesto (siguiendo su posición en pantalla), cae dentro y se borra.
+                    float depth = Vector3.Distance(cam.transform.position, held.transform.position);
+                    held.Trash(() => BinWorldTarget(depth));
+                }
+                else if (topRect.Contains(at))
                 {
                     held.Drop();
                 }
                 else
                 {
-                    // Soltada fuera de la mesa: reaparece en el centro con humo.
-                    Vector2 center = Vector2.zero;
-                    held.SpawnAt(center, true);
-                    SmokePuff.Spawn(new Vector3(center.x, SurfaceY + 0.4f, center.y), 1f);
+                    // Soltada fuera de la mesa: cae al suelo. Por ser una lámina se vuelca de frente o de espaldas
+                    // y, tras un momento, reaparece sobre la mesa tendida igual que cayó, y se levanta.
+                    // Se alterna de lado con algo de azar: no cae siempre hacia el mismo lado.
+                    float side = Random.value < 0.7f ? -lastFallSide : lastFallSide;
+                    lastFallSide = side;
+                    held.FallToFloor(side, new Rect(-(RoomBuilder.HalfX - 1.5f), -(RoomBuilder.HalfZ - 1.5f),
+                                                    (RoomBuilder.HalfX - 1.5f) * 2f, (RoomBuilder.HalfZ - 1.5f) * 2f));
                 }
                 held = null;
             }
@@ -406,9 +513,11 @@ namespace CardboardPets.Table
 
             GUILayout.Label($"Criaturas en la mesa: {actors.Count}");
             GUILayout.Label("Click izq sobre una criatura: agarrarla y moverla; soltar para dejarla caer. " +
-                            "Fuera de la mesa reaparece en el centro.");
+                            "Si la sueltas fuera de la mesa cae al suelo y reaparece tendida; si la arrastras al cesto de la esquina de la pantalla, se borra.");
             GUILayout.Label("Click der + arrastrar: rotar · Click central o WASD: desplazar · Rueda: zoom");
             if (!string.IsNullOrEmpty(status)) GUILayout.Label(status);
+            GUILayout.Label(SaveSystem.HasSaved ? $"<color=#bfe3a8>Guardado automático · {SaveSystem.LastSaved:HH:mm:ss}</color>"
+                                                 : "<color=#d8c7a8>Guardado automático activado</color>");
 
             GUILayout.FlexibleSpace();
             if (GUILayout.Button("Agregar criatura de prueba")) AddTestCreature();
@@ -416,11 +525,15 @@ namespace CardboardPets.Table
             // Volver al taller para hacer una criatura nueva (parte de un cartón limpio).
             if (GUILayout.Button("◀  Volver", GUILayout.Height(34)))
             {
-                SavePositions();
+                SaveNow();
                 ShapeStore.Clear();
-                SceneManager.LoadScene("P1_Recorte");
+                SceneManager.LoadScene(SceneNames.Recorte);
             }
             GUILayout.EndArea();
+
+            // Cesto de basura en la esquina inferior derecha de la pantalla.
+            Vector2 gs = GuiSize();
+            bin.Draw(gs.x, gs.y);
 
             // El cursor se dibuja el último para quedar sobre todo.
             cursor.Draw(CursorOverCreature && held == null, held != null);

@@ -1,6 +1,6 @@
-# Juego de mascotas de cartón — Documento de diseño inicial (borrador v0.1)
+# Scraplings — Juego de mascotas de cartón — Documento de diseño inicial (borrador v0.1)
 
-> Título de trabajo: _por definir_
+> Nombre del proyecto: **Scraplings**
 
 ## 1. Concepto en una frase
 Simulador de mascotas virtuales donde el jugador crea criaturas dibujando, recortando y pintando una lámina de cartón en un **Taller**, y luego las deja vivir en una **Mesa de juegos** donde interactúan entre sí y con él, al estilo *Tomodachi Life*.
@@ -14,7 +14,7 @@ Simulador de mascotas virtuales donde el jugador crea criaturas dibujando, recor
 | Estructura | Dos espacios: **Taller** (crear) y **Mesa de juegos** (observar/interactuar) |
 | Alcance | Desarrollador en solitario, proyecto personal/portfolio |
 | Tono | Acogedor y artesanal, con humor absurdo en el comportamiento |
-| Persistencia | Solo guardado local (por ahora) |
+| Persistencia | Solo guardado local: criaturas de la mesa (forma, pintura, accesorios, nombre, posición) y bandeja de accesorios, en JSON + PNG; guardado automático |
 | Cara | Los ojos, bocas y cejas son **accesorios**: piezas de cartón que el jugador recorta en una escena aparte y pega sobre la criatura (por defecto no lleva ninguno) |
 | Cámara de la mesa | Estilo Sims / Animal Crossing (vista elevada con control de cámara) |
 | Rasgos faciales | Ojos, bocas, cejas y otros elementos elegibles |
@@ -26,7 +26,7 @@ Simulador de mascotas virtuales donde el jugador crea criaturas dibujando, recor
 | Escenas | Taller y Mesa de juegos son escenas separadas |
 | Entrega a la mesa | En la pantalla de pintura, **Finalizar** muestra una vista previa 3D que rota en el aire; abajo a la derecha, **Llevar a la mesa** |
 | Mesa de juegos | Tapete de cartón sobre una mesa de madera; cámara estilo Sims/Animal Crossing |
-| Comportamiento en la mesa | Deambulan solas a saltitos con tambaleo; el jugador las agarra, mueve y suelta; si se sueltan fuera de la mesa reaparecen en el centro con humo |
+| Comportamiento en la mesa | Deambulan solas a saltitos con tambaleo; el jugador las agarra (por su punto más alto), mueve y suelta. Si se sueltan fuera de la mesa **caen al suelo**: por ser láminas se vuelcan de frente o de espaldas y, tras un momento, reaparecen en la mesa tendidas igual que cayeron y, tras un instante, se paran de una vez. Un **cesto de basura** en la esquina inferior derecha de la pantalla borra lo que se arrastra hasta él |
 | Vertical slice | Taller + crear una criatura + llevarla a la mesa (sin sistema social aún) |
 
 ## 3. Loop central
@@ -52,7 +52,8 @@ Simulador de mascotas virtuales donde el jugador crea criaturas dibujando, recor
   - Rasgos elegidos por el jugador al finalizar (nombre, gustos, voz...).
   - Relaciones entre criaturas (amistad, rivalidad...) que generan anécdotas.
 - **Cursor:** un pompón blanco (en la mesa); se agranda al pasar sobre una criatura y se aplasta al agarrarla. La criatura se levanta desde su punto más alto y cuelga del cursor.
-- **Interacción del jugador:** tocar y levantar criaturas, dar objetos, decorar la mesa, responder a eventos.
+- **Decoración:** panel «Decorar la mesa» con objetos de cartón y manualidades (caja, pelota de papel, cojín, rampa, maceta, cubo de juguete). Se agarran y se sueltan como las criaturas; con uno en la mano la rueda o Q/E lo giran y Supr lo quita. Las criaturas esquivan los objetos.
+- **Interacción del jugador:** tocar y levantar criaturas, tirarlas al cesto de la pantalla, dar objetos, decorar la mesa, responder a eventos.
 
 ## 6. Progresión (mixta)
 - Desbloqueo suave de herramientas y materiales (tipos de cartón, pinturas, pegatinas, tijeras).
@@ -69,5 +70,5 @@ Simulador de mascotas virtuales donde el jugador crea criaturas dibujando, recor
 - Límite de criaturas y tamaño de la mesa (se decide después; primero que funcionen bien).
 - ¿Qué tan complejos son los eventos y relaciones tras el vertical slice?
 - Edición de la forma recortada tras finalizar (posible mejora futura).
-- Nombre, referencias visuales, música/sonido.
+- Referencias visuales, música/sonido.
 - Definición de la versión mínima jugable (vertical slice).
