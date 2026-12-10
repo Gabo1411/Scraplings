@@ -38,6 +38,8 @@ namespace CardboardPets.EditorTools
                 {
                     Invoke(c, "UsePreset", 3);
                     SetField(c, "bladeDir", new Vector2(0.9f, -0.4f).normalized);
+                    var contour0 = (System.Collections.Generic.List<Vector2>)GetField(c, "contour");
+                    Invoke(c, "UpdateStartMarker", contour0[0]);
                     Invoke(c, "UpdateKnife", new Vector2(-1.0f, 2.2f));
                 });
                 Shoot<WorkshopController>("P1_Recorte", dir, "P1_cuter_cortando", c =>
@@ -102,29 +104,27 @@ namespace CardboardPets.EditorTools
                 });
                 Shoot<TableController>("P4_Mesa", dir, "P4_mesa_sala", c => PrepareTable(c, 55f, 30f, 18f, false));
                 Shoot<TableController>("P4_Mesa", dir, "P4_mesa_ventana", c => PrepareTable(c, -90f, 32f, 18f, false));
-                // Caída al suelo (de frente y de espaldas) y levantarse en la mesa
-                foreach (float side in new[] { -1f, 1f })
+                // Caída al suelo con físicas reales y reaparición tendida en la mesa
+                Shoot<TableController>("P4_Mesa", dir, "P4_suelo", c =>
                 {
-                    float sd = side;
-                    Shoot<TableController>("P4_Mesa", dir, "P4_suelo_" + (sd < 0 ? "frente" : "espaldas"), c =>
-                    {
-                        var poly = CardboardPets.Core.PolygonUtils.NormalizeToBase(CardboardPets.Core.SampleShapes.Get(1), CardboardPets.Core.CreatureStore.StandardSize);
-                        var face = CardboardPets.Core.CardboardTextures.CreateTinted(new Color(0.95f, 0.8f, 0.2f), 256, 5);
-                        var data = CardboardPets.Core.CreatureStore.Add(poly, face, 0.25f, "Estrella");
-                        Invoke(c, "SpawnActor", data);
-                        var a = c.GetComponentInChildren<CreatureActor>();
-                        for (int i = 0; i < 40; i++) a.Tick(0.05f);
-                        a.Ground = new Vector2(9f, 1f);
-                        a.Grab(1.4f);
-                        for (int i = 0; i < 30; i++) a.Tick(0.02f);
-                        a.FallToFloor(sd, new Rect(-18f, -17f, 36f, 34f));
-                        for (int i = 0; i < 90; i++) a.Tick(0.02f);
-                        SetField(c, "camYaw", 0f); SetField(c, "camPitch", 40f); SetField(c, "camDist", 10f);
-                        SetField(c, "camTarget", new Vector3(9f, 0.5f, 1f));
-                        Invoke(c, "ApplyCamera", 0f);
-                    });
-                }
-                Shoot<TableController>("P4_Mesa", dir, "P4_levantandose", c =>
+                    var poly = CardboardPets.Core.PolygonUtils.NormalizeToBase(CardboardPets.Core.SampleShapes.Get(1), CardboardPets.Core.CreatureStore.StandardSize);
+                    var face = CardboardPets.Core.CardboardTextures.CreateTinted(new Color(0.95f, 0.8f, 0.2f), 256, 5);
+                    var data = CardboardPets.Core.CreatureStore.Add(poly, face, 0.25f, "Estrella");
+                    Invoke(c, "SpawnActor", data);
+                    var a = c.GetComponentInChildren<CreatureActor>();
+                    for (int i = 0; i < 40; i++) a.Tick(0.05f);
+                    a.Ground = new Vector2(9f, 1f);
+                    a.Grab(1.4f);
+                    for (int i = 0; i < 30; i++) a.Tick(0.02f);
+                    var prev = Physics.simulationMode; Physics.simulationMode = SimulationMode.Script;
+                    a.FallToFloor(new Rect(-18f, -17f, 36f, 34f));
+                    for (int i = 0; i < 400 && a.CurrentMode == CreatureActor.Mode.FloorFall; i++) { Physics.Simulate(0.02f); a.Tick(0.02f); }
+                    Physics.simulationMode = prev;
+                    SetField(c, "camYaw", 0f); SetField(c, "camPitch", 40f); SetField(c, "camDist", 10f);
+                    SetField(c, "camTarget", new Vector3(9f, 0.5f, 1f));
+                    Invoke(c, "ApplyCamera", 0f);
+                });
+                Shoot<TableController>("P4_Mesa", dir, "P4_tendida_en_mesa", c =>
                 {
                     var poly = CardboardPets.Core.PolygonUtils.NormalizeToBase(CardboardPets.Core.SampleShapes.Get(1), CardboardPets.Core.CreatureStore.StandardSize);
                     var face = CardboardPets.Core.CardboardTextures.CreateTinted(new Color(0.95f, 0.8f, 0.2f), 256, 5);
@@ -133,14 +133,46 @@ namespace CardboardPets.EditorTools
                     var a = c.GetComponentInChildren<CreatureActor>();
                     for (int i = 0; i < 40; i++) a.Tick(0.05f);
                     a.Grab(1.4f);
-                    a.FallToFloor(-1f, new Rect(-18f, -17f, 36f, 34f));
-                    for (int i = 0; i < 200; i++) a.Tick(0.02f);
+                    var prev = Physics.simulationMode; Physics.simulationMode = SimulationMode.Script;
+                    a.FallToFloor(new Rect(-18f, -17f, 36f, 34f));
+                    for (int i = 0; i < 400 && a.CurrentMode == CreatureActor.Mode.FloorFall; i++) { Physics.Simulate(0.02f); a.Tick(0.02f); }
+                    Physics.simulationMode = prev;
+                    for (int i = 0; i < 60; i++) a.Tick(0.02f);
                     a.AppearOnTable(new Vector2(0f, 0f));
-                    for (int i = 0; i < 100; i++) a.Tick(0.02f);                // ya levantando la cabeza
+                    for (int i = 0; i < 30; i++) a.Tick(0.02f);
                     SetField(c, "camYaw", 0f); SetField(c, "camPitch", 40f); SetField(c, "camDist", 8f);
                     SetField(c, "camTarget", new Vector3(0f, 2.3f, 0f));
                     Invoke(c, "ApplyCamera", 0f);
                 });
+
+                // Cesto de la interfaz (3D renderizado a textura): cerrado, a medio abrir y abierto
+                {
+                    var bin = new TrashBin();
+                    var strip = new Texture2D(3 * 396, 492, TextureFormat.RGB24, false);
+                    float[] progress = { -1f, 0.89f, 0.3f };       // cerrado (sin tirada), mitad de apertura, abierto de lleno
+                    for (int k = 0; k < 3; k++)
+                    {
+                        if (k == 0) bin.Tick(0f, false, -1f, false); else bin.Tick(0f, false, progress[k], false);
+                        var rtex = (RenderTexture)bin.Rendered;
+                        var read = new Texture2D(rtex.width, rtex.height, TextureFormat.RGBA32, false);
+                        var old = RenderTexture.active; RenderTexture.active = rtex;
+                        read.ReadPixels(new Rect(0, 0, rtex.width, rtex.height), 0, 0); read.Apply();
+                        RenderTexture.active = old;
+                        var px = read.GetPixels();
+                        var backdrop = new Color(0.62f, 0.50f, 0.40f);
+                        for (int y = 0; y < rtex.height; y++)
+                            for (int x = 0; x < rtex.width; x++)
+                            {
+                                var c = px[y * rtex.width + x];
+                                strip.SetPixel(k * 396 + x, y, Color.Lerp(backdrop, new Color(c.r, c.g, c.b), c.a));
+                            }
+                        UnityEngine.Object.DestroyImmediate(read);
+                    }
+                    strip.Apply();
+                    File.WriteAllBytes(Path.Combine(dir, "cesto.png"), strip.EncodeToPNG());
+                    UnityEngine.Object.DestroyImmediate(strip);
+                    bin.Destroy();
+                }
 
                 // Accesorio en curso: la extrusión y la pintura trabajan con él en vez de con la criatura
                 CardboardPets.Core.AccessoryDraft.Begin(CardboardPets.Core.SampleShapes.Get(1));

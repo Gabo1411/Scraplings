@@ -42,7 +42,6 @@ namespace CardboardPets.Table
         CreatureActor held;
         TrashBin bin;                      // cesto de la interfaz (abajo a la derecha)
         float saveTimer;
-        float lastFallSide = 1f;
         GameCursor cursor;
         bool CursorOverCreature;          // para animar el cursor
 
@@ -65,6 +64,12 @@ namespace CardboardPets.Table
             // Sala de estar con sol entrando por la ventana (configura también la luz y el ambiente).
             RoomBuilder.Build(transform, FindFirstObjectByType<Light>());
             bin = new TrashBin();
+            bin.ExcludeFromSceneLights(cam);                       // la luz de la sala no toca al cesto (y al revés)
+
+            // Físicas: gravedad a la escala del juego y colliders de suelo, paredes y mesa.
+            Physics.gravity = new Vector3(0f, -PhysicsWorld.Gravity, 0f);
+            Time.fixedDeltaTime = 0.01f;                          // pasos finos: las láminas son muy delgadas
+            PhysicsWorld.Build(transform, tableSize, tableHeight, SurfaceY);
 
             cursor = new GameCursor();
             cursor.Hide();
@@ -173,7 +178,7 @@ namespace CardboardPets.Table
             var poly = PolygonUtils.NormalizeToBase(clean, CreatureStore.StandardSize);
             Color tint = Color.HSVToRGB(Random.value, 0.55f, 0.95f);
             var face = CardboardTextures.CreateTinted(tint, 256, Random.Range(1, 999));
-            var data = CreatureStore.Add(poly, face, Viewer.ExtrusionViewer.DefaultThickness);
+            var data = CreatureStore.Add(poly, face, Viewer.ExtrusionViewer.DefaultThickness, "Prueba");
             SpawnActor(data);
         }
 
@@ -235,6 +240,8 @@ namespace CardboardPets.Table
             if (cursor != null) cursor.Destroy();
             if (bin != null) bin.Destroy();
             Cursor.visible = true;
+            Physics.gravity = new Vector3(0f, -9.81f, 0f);
+            Time.fixedDeltaTime = 0.02f;
         }
 
         // ITableContext
@@ -410,7 +417,8 @@ namespace CardboardPets.Table
             if (held == null)
             {
                 CreatureActor under = null;
-                if (!overUi && Physics.Raycast(ray, out RaycastHit hit, 100f))
+                Physics.SyncTransforms();
+                if (!overUi && Physics.Raycast(ray, out RaycastHit hit, 100f, 1 << CreatureActor.CreatureLayer, QueryTriggerInteraction.Collide))
                     under = hit.collider.GetComponentInParent<CreatureActor>();
 
                 if (under != null && !under.CanBeGrabbed) under = null;               // tendidas o cayendo: no se agarran
@@ -451,13 +459,10 @@ namespace CardboardPets.Table
                 }
                 else
                 {
-                    // Soltada fuera de la mesa: cae al suelo. Por ser una lámina se vuelca de frente o de espaldas
-                    // y, tras un momento, reaparece sobre la mesa tendida igual que cayó, y se levanta.
-                    // Se alterna de lado con algo de azar: no cae siempre hacia el mismo lado.
-                    float side = Random.value < 0.7f ? -lastFallSide : lastFallSide;
-                    lastFallSide = side;
-                    held.FallToFloor(side, new Rect(-(RoomBuilder.HalfX - 1.5f), -(RoomBuilder.HalfZ - 1.5f),
-                                                    (RoomBuilder.HalfX - 1.5f) * 2f, (RoomBuilder.HalfZ - 1.5f) * 2f));
+                    // Soltada fuera de la mesa: pasa a ser un cuerpo rígido de cartón. Cae al suelo, rebota lo que rebotaría
+                    // una pieza de verdad y queda tendida; luego reaparece en la mesa en esa misma pose.
+                    held.FallToFloor(new Rect(-(RoomBuilder.HalfX - 1.5f), -(RoomBuilder.HalfZ - 1.5f),
+                                              (RoomBuilder.HalfX - 1.5f) * 2f, (RoomBuilder.HalfZ - 1.5f) * 2f));
                 }
                 held = null;
             }

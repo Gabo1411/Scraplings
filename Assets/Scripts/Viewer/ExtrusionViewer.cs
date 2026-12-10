@@ -181,8 +181,7 @@ namespace CardboardPets.Viewer
             UiTheme.Panel(panelRect, ActiveWork.IsAccessory ? "Accesorios · Extrusión" : "Taller · Extrusión a cartón");
             GUILayout.BeginArea(new Rect(panelRect.x + 12, panelRect.y + 36, panelRect.width - 24, panelRect.height - 46));
 
-            GUILayout.Label($"Grosor: {thickness:0.00}");
-            thickness = GUILayout.HorizontalSlider(thickness, 0.02f, 0.6f);
+            thickness = UiTheme.LabeledSlider("Grosor", thickness, 0.02f, 0.6f, $"{thickness:0.00}");
 
             GUILayout.Space(6);
             GUILayout.Label($"Polígono: {polyCount} pts   Malla: {vertCount} vértices / {triCount} triángulos");

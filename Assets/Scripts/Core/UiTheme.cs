@@ -14,7 +14,8 @@ namespace CardboardPets.Core
         public static readonly Color Ink = new Color(0.20f, 0.12f, 0.07f);
 
         static GUISkin skin;
-        static GUIStyle title, swatch, heading, hint, centered, tag, slot, slotHot;
+        static GUIStyle title, swatch, heading, hint, centered, tag, slot, slotHot, sliderTrack, sliderFill, valueText, placeholder;
+        static Texture2D thumbTex, thumbHotTex, thumbShadowTex;
         static Font font, fontBold;
 
         /// <summary>Aplica el tema. Llamar al comienzo de OnGUI.</summary>
@@ -35,6 +36,107 @@ namespace CardboardPets.Core
         /// <summary>Casilla de la bandeja de accesorios (miniatura sobre fondo oscuro) y su versión resaltada.</summary>
         public static GUIStyle Slot { get { if (skin == null) Build(); return slot; } }
         public static GUIStyle SlotHot { get { if (skin == null) Build(); return slotHot; } }
+        /// <summary>
+        /// Campo de texto con texto de ayuda gris mientras está vacío (el texto de ayuda no es parte del valor).
+        /// </summary>
+        public static string NameField(Rect r, string text, string hint, int maxLength, string controlName)
+        {
+            if (skin == null) Build();
+            GUI.SetNextControlName(controlName);
+            text = GUI.TextField(r, text ?? "", maxLength, GUI.skin.textField);
+            if (string.IsNullOrEmpty(text)) GUI.Label(r, hint, placeholder);
+            return text;
+        }
+
+        /// <summary>Igual que NameField, pero se coloca solo dentro de un GUILayout.</summary>
+        public static string NameFieldLayout(string text, string hint, int maxLength, string controlName, float height = 32f)
+        {
+            Rect r = GUILayoutUtility.GetRect(10f, height, GUILayout.ExpandWidth(true), GUILayout.Height(height));
+            return NameField(r, text, hint, maxLength, controlName);
+        }
+
+        /// <summary>Texto del valor de un slider (a la derecha, en negrita).</summary>
+        public static GUIStyle Value { get { if (skin == null) Build(); return valueText; } }
+
+        // ------------------------------------------------------------------ Slider propio
+
+        /// <summary>Slider con riel hundido, tramo relleno en naranja y pulgar redondo (se agranda al tocarlo).</summary>
+        public static float Slider(float value, float min, float max, float height = 24f)
+        {
+            if (skin == null) Build();
+            Rect r = GUILayoutUtility.GetRect(10f, height, GUILayout.ExpandWidth(true), GUILayout.Height(height));
+            return Slider(r, value, min, max);
+        }
+
+        public static float Slider(Rect r, float value, float min, float max)
+        {
+            if (skin == null) Build();
+            int id = GUIUtility.GetControlID(FocusType.Passive, r);
+            Event e = Event.current;
+            const float pad = 11f;                                         // radio del pulgar
+            var track = new Rect(r.x + pad, r.center.y - 4.5f, r.width - pad * 2f, 9f);
+
+            switch (e.GetTypeForControl(id))
+            {
+                case EventType.MouseDown:
+                    if (e.button == 0 && r.Contains(e.mousePosition))
+                    {
+                        GUIUtility.hotControl = id;
+                        value = FromMouse(e.mousePosition.x, track, min, max);
+                        GUI.changed = true;
+                        e.Use();
+                    }
+                    break;
+                case EventType.MouseDrag:
+                    if (GUIUtility.hotControl == id)
+                    {
+                        value = FromMouse(e.mousePosition.x, track, min, max);
+                        GUI.changed = true;
+                        e.Use();
+                    }
+                    break;
+                case EventType.MouseUp:
+                    if (GUIUtility.hotControl == id) { GUIUtility.hotControl = 0; e.Use(); }
+                    break;
+                case EventType.Repaint:
+                {
+                    bool active = GUIUtility.hotControl == id;
+                    bool hover = r.Contains(e.mousePosition);
+                    float t = Mathf.InverseLerp(min, max, value);
+                    sliderTrack.Draw(track, GUIContent.none, false, false, false, false);
+                    float fillW = Mathf.Max(track.height, track.width * t);
+                    sliderFill.Draw(new Rect(track.x, track.y, fillW, track.height), GUIContent.none, false, false, false, false);
+
+                    float cx = track.x + track.width * t, cy = track.center.y;
+                    float size = active ? 26f : hover ? 24f : 22f;
+                    var prev = GUI.color;
+                    GUI.color = new Color(0f, 0f, 0f, 0.35f);
+                    GUI.DrawTexture(new Rect(cx - size * 0.5f - 2f, cy - size * 0.5f + 2f, size + 4f, size + 4f), thumbShadowTex);
+                    GUI.color = Color.white;
+                    GUI.DrawTexture(new Rect(cx - size * 0.5f, cy - size * 0.5f, size, size), active || hover ? thumbHotTex : thumbTex);
+                    GUI.color = prev;
+                    break;
+                }
+            }
+            return Mathf.Clamp(value, min, max);
+        }
+
+        static float FromMouse(float mouseX, Rect track, float min, float max)
+        {
+            return Mathf.Lerp(min, max, Mathf.Clamp01((mouseX - track.x) / Mathf.Max(1f, track.width)));
+        }
+
+        /// <summary>Etiqueta a la izquierda, slider y valor a la derecha (texto ya formateado por quien llama).</summary>
+        public static float LabeledSlider(string label, float value, float min, float max, string valueText, float labelWidth = 86f)
+        {
+            if (skin == null) Build();
+            GUILayout.BeginHorizontal();
+            GUILayout.Label(label, GUILayout.Width(labelWidth));
+            value = Slider(value, min, max);
+            GUILayout.Label(valueText ?? "", Value, GUILayout.Width(46f));
+            GUILayout.EndHorizontal();
+            return value;
+        }
 
         /// <summary>Panel con título, dibujado con el estilo del tema.</summary>
         public static void Panel(Rect r, string text)
@@ -173,6 +275,19 @@ namespace CardboardPets.Core
             tag.normal.background = tagBg;
             tag.normal.textColor = Cream;
 
+            // --- Slider propio
+            sliderTrack = new GUIStyle { border = new RectOffset(5, 5, 5, 5) };
+            sliderTrack.normal.background = Rounded(18, 8, new Color(0.06f, 0.045f, 0.035f), new Color(0.40f, 0.27f, 0.16f), 1);
+            sliderFill = new GUIStyle { border = new RectOffset(5, 5, 5, 5) };
+            sliderFill.normal.background = Rounded(18, 8, new Color(0.96f, 0.60f, 0.20f), new Color(0.72f, 0.38f, 0.10f), 1);
+            thumbTex = Disc(40, new Color(1f, 0.78f, 0.42f), new Color(0.96f, 0.96f, 0.94f), 0.20f);
+            thumbHotTex = Disc(40, new Color(1f, 0.88f, 0.55f), Color.white, 0.20f);
+            thumbShadowTex = CardboardTextures.CreateRadialSoft(32);
+            placeholder = new GUIStyle(label) { alignment = TextAnchor.MiddleCenter, fontSize = 15, fontStyle = FontStyle.Italic, wordWrap = false };
+            placeholder.normal.textColor = new Color(0.72f, 0.64f, 0.52f, 0.65f);
+            valueText = new GUIStyle(label) { alignment = TextAnchor.MiddleRight, fontStyle = FontStyle.Bold, wordWrap = false };
+            valueText.normal.textColor = new Color(1f, 0.86f, 0.62f);
+
             slot = new GUIStyle(label)
             {
                 alignment = TextAnchor.MiddleCenter, imagePosition = ImagePosition.ImageOnly,
@@ -184,6 +299,34 @@ namespace CardboardPets.Core
 
             hint = new GUIStyle(label) { fontSize = 12, fontStyle = FontStyle.Italic };
             hint.normal.textColor = new Color(0.82f, 0.74f, 0.62f);
+        }
+
+        /// <summary>Disco con borde claro y centro de color (pulgar de los sliders).</summary>
+        static Texture2D Disc(int size, Color center, Color rim, float rimWidth)
+        {
+            var tex = new Texture2D(size, size, TextureFormat.RGBA32, true)
+            {
+                hideFlags = HideFlags.HideAndDontSave, wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Bilinear
+            };
+            var px = new Color[size * size];
+            float half = size * 0.5f;
+            for (int y = 0; y < size; y++)
+                for (int x = 0; x < size; x++)
+                {
+                    float dx = x + 0.5f - half, dy = y + 0.5f - half;
+                    float d = Mathf.Sqrt(dx * dx + dy * dy) / half;                         // 0 centro .. 1 borde
+                    float a = Mathf.Clamp01((1f - d) * half);                               // borde suave de ~1 px
+                    float rimT = Mathf.Clamp01((d - (1f - rimWidth)) / 0.08f);
+                    Color c = Color.Lerp(center, rim, rimT);
+                    // brillo arriba-izquierda
+                    float hl = Mathf.Clamp01(1f - Mathf.Sqrt((dx + half * 0.3f) * (dx + half * 0.3f) + (dy - half * 0.35f) * (dy - half * 0.35f)) / (half * 0.55f));
+                    c = Color.Lerp(c, Color.white, hl * 0.35f * (1f - rimT));
+                    c.a = a;
+                    px[y * size + x] = c;
+                }
+            tex.SetPixels(px);
+            tex.Apply(true);
+            return tex;
         }
 
         static void SetAll(GUIStyle s, Texture2D bg, Color text)

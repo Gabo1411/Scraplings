@@ -44,9 +44,9 @@ namespace CardboardPets.Core
         [Serializable] class SaveFile
         {
             public int version = Version;
-            public int creatureCounter, accessoryCounter;
             public List<AccessoryRecord> accessories = new List<AccessoryRecord>();
             public List<CreatureRecord> creatures = new List<CreatureRecord>();
+            public List<Color> recentColors = new List<Color>();
         }
 
         // ------------------------------------------------------------------ Arranque y guardado automático
@@ -76,7 +76,8 @@ namespace CardboardPets.Core
             {
                 Directory.CreateDirectory(dir);
                 var used = new HashSet<string>();
-                var file = new SaveFile { creatureCounter = CreatureStore.Counter, accessoryCounter = AccessoryStore.Counter };
+                var file = new SaveFile();
+                file.recentColors.AddRange(ColorHistory.Recent);
 
                 foreach (var a in AccessoryStore.Library)
                 {
@@ -153,7 +154,7 @@ namespace CardboardPets.Core
                     accessories.Add(d);
                     byId[d.Id] = d;
                 }
-                AccessoryStore.Restore(accessories, file.accessoryCounter);
+                AccessoryStore.Restore(accessories);
 
                 var creatures = new List<CreatureData>();
                 foreach (var r in file.creatures)
@@ -168,7 +169,8 @@ namespace CardboardPets.Core
                             c.Accessories.Add(new PlacedAccessory { Data = data, Position = p.position, Rotation = p.rotation, Scale = p.scale });
                     creatures.Add(c);
                 }
-                CreatureStore.Restore(creatures, file.creatureCounter);
+                CreatureStore.Restore(creatures);
+                ColorHistory.Restore(file.recentColors ?? new List<Color>());
                 LastSaved = File.GetLastWriteTime(path);
                 return true;
             }

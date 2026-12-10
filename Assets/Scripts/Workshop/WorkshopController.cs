@@ -46,11 +46,18 @@ namespace CardboardPets.Workshop
         readonly List<Vector2> trail = new List<Vector2>();
         List<Vector2> cutPolygon;
 
-        LineRenderer strokeLine, trailLine, trailFiber, trailCore;
+        LineRenderer strokeLine, trailLine, trailFiber, trailCore, startRing, startDot;
         CardKnife knife;
         GameObject sheetObj, pieceObj, holeObj;
         float pieceT = 1f;                                // 0..1: la pieza se despega y se aparta del hueco
         float bladeMoved;                                 // avance de la hoja en el último cuadro
+
+        // Progreso del corte medido a lo largo del contorno (longitud de arco). La hoja solo avanza por una
+        // ventana alrededor de ese punto: así no salta a otro tramo cercano (p. ej. si el final del trazo cae
+        // pegado al inicio) y el corte puede llegar hasta el final.
+        ContourPath path;                                 // contorno parametrizado por longitud de arco
+        float cutParam;                                   // cuánto del contorno ya se cortó
+        const float WindowBack = 0.7f, WindowAhead = 3.0f;
         static readonly Vector2 PieceOffset = new Vector2(0.9f, -0.6f);
         Material cardboardFace, cardboardEdge, lineMat;
 
@@ -103,6 +110,17 @@ namespace CardboardPets.Workshop
             trailLine = MakeLine("CutTrail", new Color(0.17f, 0.10f, 0.05f), 0.08f, -0.35f);
             trailCore = MakeLine("CutCore", new Color(0.03f, 0.02f, 0.01f), 0.032f, -0.37f);
             knife = new CardKnife(transform);
+
+            // Marca amarilla del punto desde donde se puede empezar (o seguir) a cortar.
+            var yellow = new Color(1f, 0.88f, 0.12f);
+            startRing = MakeLine("StartRing", yellow, 0.06f, -0.45f);
+            startRing.loop = true;
+            startRing.positionCount = 48;
+            startRing.enabled = false;
+            startDot = MakeLine("StartDot", yellow, 0.26f, -0.46f);
+            startDot.numCapVertices = 10;
+            startDot.positionCount = 2;
+            startDot.enabled = false;
 
             // Si volvemos desde otra escena con una figura ya recortada, se muestra de nuevo lista.
             // Si volvemos desde otra escena con el recorte ya hecho (criatura o accesorio en curso), se muestra de nuevo.
@@ -280,7 +298,9 @@ namespace CardboardPets.Workshop
         void BeginCut()
         {
             contour = new List<Vector2>(stroke);
-            contourLength = PolygonUtils.Perimeter(contour);
+            path = new ContourPath(contour);
+            contourLength = path.Length;
+            cutParam = 0f;
             RefreshStrokeLine(true);
             trail.Clear();
             trailLine.positionCount = 0;
@@ -295,34 +315,33 @@ namespace CardboardPets.Workshop
         void UpdateCut()
         {
             Vector2 raw = ClampToSheet(MouseWorld());
+            Vector2 anchor = path.PointAt(cutParam);                    // desde aquí se empieza o se sigue
 
             if (Input.GetMouseButtonDown(0) && !PointerOverPanel())
             {
-                Vector2 anchor = trail.Count == 0 ? contour[0] : trail[trail.Count - 1];
                 if (Vector2.Distance(raw, anchor) <= startRadius)
                 {
                     cutting = true;
                     bladePos = raw;
                     if (trail.Count == 0)
                     {
-                        // Fijar el primer punto: si no, LineRenderer lo deja en (0,0) y aparece una línea desde el centro.
-                        trail.Add(bladePos);
+                        // El corte arranca justo en el inicio del trazo (no donde cayó el mouse): cierra mejor la forma.
+                        // Además se fija el primer punto: si no, LineRenderer lo deja en (0,0) y aparece una línea desde el centro.
+                        trail.Add(anchor);
                         trailLine.positionCount = 1;
-                        trailLine.SetPosition(0, new Vector3(bladePos.x, bladePos.y, -0.35f));
+                        trailLine.SetPosition(0, new Vector3(anchor.x, anchor.y, -0.35f));
                     }
                     message = "";
                 }
                 else
                 {
-                    message = trail.Count == 0
-                        ? "Empezá a cortar cerca del inicio de la línea."
-                        : "Seguí desde el último punto del corte.";
+                    message = "Empieza el corte dentro del círculo amarillo.";
                 }
             }
 
             if (cutting && Input.GetMouseButton(0))
             {
-                Vector2 closest = PolygonUtils.ClosestPointOnClosed(contour, raw, out _);
+                path.ProjectInWindow(raw, cutParam, WindowBack, WindowAhead, out Vector2 closest);
                 Vector2 target = Vector2.Lerp(raw, closest, assist);
                 Vector2 prev = bladePos;
                 bladePos = Vector2.Lerp(bladePos, target, 1f - Mathf.Exp(-followSharpness * Time.deltaTime));
@@ -331,6 +350,10 @@ namespace CardboardPets.Workshop
                 bladeMoved = delta.magnitude;
                 if (delta.sqrMagnitude > 1e-8f) bladeDir = Vector2.Lerp(bladeDir, delta.normalized, 0.4f).normalized;
 
+                // El progreso nunca retrocede y se mide sobre el contorno, no sobre el recorrido del mouse.
+                float sb = path.ProjectInWindow(bladePos, cutParam, WindowBack, WindowAhead, out _);
+                cutParam = Mathf.Max(cutParam, sb);
+
                 if (Vector2.Distance(trail[trail.Count - 1], bladePos) >= trailSpacing)
                 {
                     cutDistance += Vector2.Distance(trail[trail.Count - 1], bladePos);
@@ -338,26 +361,52 @@ namespace CardboardPets.Workshop
                     trailLine.positionCount = trail.Count;
                     trailLine.SetPosition(trail.Count - 1, new Vector3(bladePos.x, bladePos.y, -0.35f));
 
-                    if (cutDistance >= contourLength * 0.85f &&
-                        Vector2.Distance(bladePos, trail[0]) <= closeRadius)
-                    {
-                        cutting = false;
-                        FinishCut(trail);
-                    }
+                    if (ReachedEnd()) { cutting = false; FinishCut(trail); }
                 }
             }
             else if (cutting && Input.GetMouseButtonUp(0))
             {
                 cutting = false;
+                // Soltar casi al final también cierra la forma (así no hay que clavar el último milímetro).
+                if (contourLength - cutParam <= Mathf.Max(closeRadius * 1.2f, 0.04f * contourLength) &&
+                    Vector2.Distance(bladePos, contour[0]) <= closeRadius * 1.6f)
+                    FinishCut(trail);
             }
             if (!cutting) bladeMoved = 0f;
 
+            UpdateStartMarker(anchor);
             UpdateKnife(raw);
+        }
+
+        /// <summary>¿La hoja recorrió todo el contorno y volvió al inicio?</summary>
+        bool ReachedEnd()
+        {
+            float slack = Mathf.Max(0.12f, 0.01f * contourLength);
+            return cutParam >= contourLength - slack && Vector2.Distance(bladePos, contour[0]) <= closeRadius;
+        }
+
+        /// <summary>Círculo amarillo con punto central: dónde se puede empezar (o seguir) el corte.</summary>
+        void UpdateStartMarker(Vector2 anchor)
+        {
+            bool show = state == State.Cut && !cutting;
+            startRing.enabled = startDot.enabled = show;
+            if (!show) return;
+
+            float pulse = 1f + 0.08f * Mathf.Sin(Time.time * 4.5f);
+            float r = startRadius * pulse;
+            for (int i = 0; i < 48; i++)
+            {
+                float a = i / 48f * Mathf.PI * 2f;
+                startRing.SetPosition(i, new Vector3(anchor.x + Mathf.Cos(a) * r, anchor.y + Mathf.Sin(a) * r, -0.45f));
+            }
+            startDot.SetPosition(0, new Vector3(anchor.x, anchor.y, -0.46f));
+            startDot.SetPosition(1, new Vector3(anchor.x + 0.001f, anchor.y, -0.46f));
         }
 
         void UpdateKnife(Vector2 mouse)
         {
             bool show = state == State.Cut;
+            if (!show) { startRing.enabled = startDot.enabled = false; }
             knife.SetVisible(show);
             // Con el cúter a la vista se oculta el cursor del sistema (salvo sobre el panel).
             Cursor.visible = !(show && !PointerOverPanel());
@@ -390,6 +439,7 @@ namespace CardboardPets.Workshop
                 trail.Clear();
                 trailLine.positionCount = 0;
                 cutDistance = 0f;
+                cutParam = 0f;
                 return;
             }
 
@@ -490,7 +540,7 @@ namespace CardboardPets.Workshop
                     break;
                 case State.Cut:
                     GUILayout.Label("2) Hacé click cerca del inicio de la línea y arrastrá el cúter siguiendo el trazo hasta cerrar la forma.");
-                    GUILayout.Label($"Progreso: {Mathf.Clamp01(cutDistance / Mathf.Max(contourLength, 0.01f)) * 100f:0}%");
+                    GUILayout.Label($"Progreso: {Mathf.Clamp01(cutParam / Mathf.Max(contourLength, 0.01f)) * 100f:0}%");
                     break;
                 case State.Done:
                     GUILayout.Label(accessoryMode ? "3) ¡Pieza lista!" : "3) ¡Recorte listo!");
@@ -501,8 +551,8 @@ namespace CardboardPets.Workshop
             }
 
             GUILayout.Space(6);
-            GUILayout.Label($"Asistencia del cúter: {assist:0.00}  (0 = a pulso, 1 = automático)");
-            assist = GUILayout.HorizontalSlider(assist, 0f, 1f);
+            assist = UiTheme.LabeledSlider("Asistencia del cúter", assist, 0f, 1f, $"{assist * 100f:0}%", 130f);
+            GUILayout.Label("0% = a pulso · 100% = el cúter se pega a la línea", UiTheme.Hint);
 
             if (!string.IsNullOrEmpty(message))
             {

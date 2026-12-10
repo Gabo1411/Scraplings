@@ -270,7 +270,12 @@ namespace CardboardPets.Painting
 
             if (Input.GetMouseButtonUp(0))
             {
-                if (strokeOpen) { canvas.EndStroke(); strokeOpen = false; }
+                if (strokeOpen)
+                {
+                    canvas.EndStroke();
+                    strokeOpen = false;
+                    if (tool == Tool.Brush) ColorHistory.Add(Color);          // recuerda el color usado
+                }
                 holding = false;
                 hasLast = false;
             }
@@ -364,7 +369,15 @@ namespace CardboardPets.Painting
 
             GUILayout.Space(4);
             GUILayout.Label("Color");
+            // Rueda de color con los últimos colores usados al lado.
+            GUILayout.BeginHorizontal();
             if (wheel.OnGUI(170f)) tool = Tool.Brush;
+            GUILayout.Space(6);
+            GUILayout.BeginVertical(GUILayout.Width(104));
+            GUILayout.Label("Últimos colores", UiTheme.Hint);
+            DrawRecentColors();
+            GUILayout.EndVertical();
+            GUILayout.EndHorizontal();
 
             var p2 = GUI.backgroundColor;
             GUI.backgroundColor = Color;
@@ -372,9 +385,9 @@ namespace CardboardPets.Painting
             GUI.backgroundColor = p2;
 
             GUILayout.Space(4);
-            radiusWorld = Slider("Tamaño ([ ])", radiusWorld, 0.02f, 0.6f);
-            opacity = Slider("Opacidad", opacity, 0.05f, 1f);
-            hardness = Slider("Dureza", hardness, 0f, 1f);
+            radiusWorld = Slider("Tamaño ([ ])", radiusWorld, 0.02f, 0.6f, $"{radiusWorld * 100f:0}");
+            opacity = Slider("Opacidad", opacity, 0.05f, 1f, $"{opacity * 100f:0}%");
+            hardness = Slider("Dureza", hardness, 0f, 1f, $"{hardness * 100f:0}%");
 
             GUILayout.Space(4);
             GUILayout.BeginHorizontal();
@@ -385,7 +398,7 @@ namespace CardboardPets.Painting
             GUI.enabled = true;
             GUILayout.EndHorizontal();
             GUILayout.BeginHorizontal();
-            if (GUILayout.Button("Rellenar todo")) canvas.FillAll(Color, opacity, false);
+            if (GUILayout.Button("Rellenar todo")) { canvas.FillAll(Color, opacity, false); ColorHistory.Add(Color); }
             if (GUILayout.Button("Borrar todo")) canvas.FillAll(Color, 1f, true);
             GUILayout.EndHorizontal();
 
@@ -411,8 +424,8 @@ namespace CardboardPets.Painting
             {
                 // Fabricando un accesorio: se le pone nombre y se guarda en la bandeja.
                 GUILayout.Label("Nombre del accesorio", UiTheme.Heading);
-                if (string.IsNullOrEmpty(accessoryName)) accessoryName = AccessoryStore.NextDefaultName();
-                accessoryName = GUILayout.TextField(accessoryName, 20);
+                // Empieza vacío; si se deja así, el accesorio se llama "Accesorio".
+                accessoryName = UiTheme.NameFieldLayout(accessoryName, "Ponle un nombre…", 20, "accessoryName");
                 if (GUILayout.Button("Guardar accesorio  ▶", GUILayout.Height(34))) SaveAccessory();
                 if (GUILayout.Button("◀  Volver")) { SaveToStore(); SceneManager.LoadScene(SceneNames.Extrusion); }
             }
@@ -435,6 +448,7 @@ namespace CardboardPets.Painting
         float previewT;
         GameObject previewShadow;
         string creatureName = "";
+        bool focusName;
 
         string accessoryName = "";
 
@@ -462,7 +476,8 @@ namespace CardboardPets.Painting
             accessories.Exit();
             previewing = true;
             previewT = 0f;
-            if (string.IsNullOrWhiteSpace(creatureName)) creatureName = CreatureStore.NextDefaultName();
+            creatureName = "";                                   // el campo de nombre empieza vacío
+            focusName = true;                                    // y listo para escribir
             if (previewShadow == null) previewShadow = BlobShadow.Create("PreviewShadow");
             previewShadow.SetActive(true);
             canvas.Apply();
@@ -498,8 +513,9 @@ namespace CardboardPets.Painting
             GUI.Label(new Rect(0, 18, w, 40), "Vista previa de tu criatura", UiTheme.Title);
 
             // Nombre de la criatura (aparecerá sobre ella en la mesa)
-            GUI.Label(new Rect(w * 0.5f - 160, h - 108, 320, 22), "Ponle un nombre a tu criatura", UiTheme.Centered);
-            creatureName = GUI.TextField(new Rect(w * 0.5f - 150, h - 82, 300, 34), creatureName, 20, GUI.skin.textField);
+            GUI.Label(new Rect(w * 0.5f - 160, h - 108, 320, 22), "Nombre de tu criatura (opcional)", UiTheme.Centered);
+            creatureName = UiTheme.NameField(new Rect(w * 0.5f - 150, h - 82, 300, 34), creatureName, "Ponle un nombre…", 20, "creatureName");
+            if (focusName && Event.current.type == EventType.Repaint) { GUI.FocusControl("creatureName"); focusName = false; }
 
             if (GUI.Button(new Rect(20, h - 70, 210, 48), "◀  Volver")) EndPreview();
             if (GUI.Button(new Rect(w - 250, h - 70, 230, 48), "Llevar a la mesa  ▶")) BringToTable();
@@ -527,14 +543,35 @@ namespace CardboardPets.Painting
             SceneManager.LoadScene(SceneNames.Mesa);
         }
 
-        static float Slider(string label, float value, float min, float max)
+        /// <summary>Cuadrícula de 2×4 con los últimos colores; un clic lo vuelve el color activo.</summary>
+        void DrawRecentColors()
         {
-            GUILayout.BeginHorizontal();
-            GUILayout.Label(label, GUILayout.Width(95));
-            value = GUILayout.HorizontalSlider(value, min, max);
-            GUILayout.EndHorizontal();
-            return value;
+            var recent = ColorHistory.Recent;
+            for (int row = 0; row < ColorHistory.Max / 2; row++)
+            {
+                GUILayout.BeginHorizontal();
+                for (int col = 0; col < 2; col++)
+                {
+                    int i = row * 2 + col;
+                    bool has = i < recent.Count;
+                    var prevEnabled = GUI.enabled;
+                    var prevBg = GUI.backgroundColor;
+                    GUI.enabled = has;
+                    GUI.backgroundColor = has ? recent[i] : new Color(0.28f, 0.22f, 0.17f);
+                    if (GUILayout.Button(GUIContent.none, UiTheme.Swatch, GUILayout.Width(46), GUILayout.Height(30)) && has)
+                    {
+                        wheel.SetColor(recent[i]);
+                        tool = Tool.Brush;
+                    }
+                    GUI.backgroundColor = prevBg;
+                    GUI.enabled = prevEnabled;
+                }
+                GUILayout.EndHorizontal();
+            }
         }
+
+        static float Slider(string label, float value, float min, float max, string valueText)
+            => UiTheme.LabeledSlider(label, value, min, max, valueText);
 
         void Export()
         {

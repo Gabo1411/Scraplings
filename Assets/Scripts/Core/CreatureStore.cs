@@ -22,21 +22,18 @@ namespace CardboardPets.Core
         public const float StandardSize = 3f;
 
         static readonly List<CreatureData> items = new List<CreatureData>();
-        static int counter;
+
+        /// <summary>Nombre cuando el jugador no escribe ninguno (sin número: no hay contador).</summary>
+        public const string DefaultName = "Scrapling";
 
         public static IReadOnlyList<CreatureData> All => items;
         public static int Count => items.Count;
-        public static int Counter => counter;
-
-        /// <summary>Nombre que se propone a la próxima criatura.</summary>
-        public static string NextDefaultName() => "Criatura " + (counter + 1);
 
         public static CreatureData Add(IList<Vector2> normalizedPolygon, Texture2D face, float thickness, string name = null)
         {
-            counter++;
             var data = new CreatureData
             {
-                Name = string.IsNullOrWhiteSpace(name) ? "Criatura " + counter : name.Trim(),
+                Name = string.IsNullOrWhiteSpace(name) ? DefaultName : name.Trim(),
                 Polygon = new List<Vector2>(normalizedPolygon).ToArray(),
                 Face = face,
                 Thickness = thickness
@@ -56,11 +53,10 @@ namespace CardboardPets.Core
         }
 
         /// <summary>Reemplaza el contenido (al cargar una partida guardada).</summary>
-        public static void Restore(IEnumerable<CreatureData> loaded, int savedCounter)
+        public static void Restore(IEnumerable<CreatureData> loaded)
         {
             Clear();
             items.AddRange(loaded);
-            counter = Mathf.Max(savedCounter, items.Count);
         }
 
         public static void Clear()

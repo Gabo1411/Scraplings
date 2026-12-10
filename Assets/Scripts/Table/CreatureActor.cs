@@ -49,16 +49,19 @@ namespace CardboardPets.Table
         Vector2 trashFrom;
         float trashT, trashLiftFrom;
 
-        // caída al suelo: es una lámina, así que cae de frente o de espaldas y queda tendida
-        float lieAngle;                 // 0 de pie; -90 boca abajo (cayó de frente); +90 boca arriba (cayó de espaldas)
-        float lieSide;                  // -1 de frente, +1 de espaldas
-        float lieRest, apexLift, lieTimer, standT, lyingYaw, faceBlend;
-        bool yawFrozen, landed;
-        const float FloorRespawnDelay = 1.0f;     // cuánto queda en el suelo antes de reaparecer en la mesa
-        const float LyingPause = 0.45f;           // pausa tendida en la mesa antes de pararse
-        const float StandUpDuration = 0.3f;       // pararse: simple, sin gestos
-        const float PopSpeed = 4.6f;              // rebote al ser soltada, antes de volcarse
-        const float LeanDegrees = 14f;            // se inclina hacia su lado mientras sube, como tomando carrera para caer
+        // caída al suelo con físicas reales: la lámina es un cuerpo rígido (como una pieza de cartón de verdad)
+        public const int CreatureLayer = 8;                          // capa de las criaturas (selección con el cursor)
+        public const float CardboardBounciness = 0.12f;              // cartón sobre madera: rebota muy poco
+        const float FloorRespawnDelay = 1.0f;                        // cuánto queda en el suelo antes de reaparecer en la mesa
+        const float LyingPause = 0.45f;                              // pausa tendida en la mesa antes de pararse
+        const float StandUpDuration = 0.3f;                          // pararse: simple, sin gestos
+        static PhysicsMaterial cardboardPhysics;
+        Rigidbody rb;
+        GameObject hullGo;
+        MeshCollider hullCol;
+        Mesh hullMesh;
+        Quaternion poseRot = Quaternion.identity;                    // cómo quedó tendida
+        float restOffsetY, lieTimer, standT, physTimer, restTimer;
 
         // anillo naranja bajo la criatura al pasar el cursor ("se puede agarrar")
         static Texture2D ringTex;
@@ -107,7 +110,9 @@ namespace CardboardPets.Table
             WorldWidth = b.width * scale;
             WorldHeight = b.height * scale;
 
+            gameObject.layer = CreatureLayer;
             var box = gameObject.AddComponent<BoxCollider>();
+            box.isTrigger = true;                      // solo para seleccionar con el cursor; no choca con nada
             box.size = new Vector3(WorldWidth, WorldHeight, 0.5f);
             box.center = new Vector3(b.center.x * scale, (b.yMin + b.height * 0.5f) * scale, 0f);
 
@@ -264,7 +269,7 @@ namespace CardboardPets.Table
             if (trashT >= 1f) { IsGone = true; popScale = 0f; }
         }
 
-        // ---- caída al suelo, reaparición en la mesa y levantarse
+        // ---- caída al suelo (físicas), reaparición en la mesa y pararse
 
         /// <summary>Se puede agarrar solo si está de pie sobre la mesa (o cayendo sobre ella).</summary>
         public bool CanBeGrabbed => CurrentMode == Mode.Idle || CurrentMode == Mode.Hopping || CurrentMode == Mode.Falling;
@@ -273,93 +278,120 @@ namespace CardboardPets.Table
         public bool IsDownOrAway => CurrentMode == Mode.FloorFall || CurrentMode == Mode.FloorLying ||
                                     CurrentMode == Mode.Lying || CurrentMode == Mode.StandUp;
 
-        public float LieAngle => lieAngle;
         public bool ReadyToRespawn => CurrentMode == Mode.FloorLying && lieTimer >= FloorRespawnDelay;
 
-        float LieHalfThickness => Data.Thickness * 0.5f * worldScale;
+        /// <summary>Punto más bajo de la criatura (mundo) mientras es un cuerpo físico; útil para pruebas.</summary>
+        public float LowestPointY
+        {
+            get
+            {
+                if (hullMesh == null || hullGo == null) return transform.position.y;
+                // Se miden los vértices reales del casco (Collider.bounds usa una caja orientada: sobreestima al girar)
+                // y con la pose física (la del transform puede ir interpolada).
+                Matrix4x4 m = rb != null
+                    ? Matrix4x4.TRS(rb.position, rb.rotation, Vector3.one) * Matrix4x4.Scale(Vector3.one * worldScale)
+                    : hullGo.transform.localToWorldMatrix;
+                float min = float.MaxValue;
+                foreach (var v in hullMesh.vertices) min = Mathf.Min(min, m.MultiplyPoint3x4(v).y);
+                return min;
+            }
+        }
+        public Vector3 PhysicsVelocity => rb != null ? rb.linearVelocity : Vector3.zero;
 
         /// <summary>
-        /// Soltada fuera de la mesa: cae al suelo y, por ser una lámina, se vuelca de frente (side = -1)
-        /// o de espaldas (side = +1) y queda tendida. El área "room" limita dónde puede caer.
+        /// Soltada fuera de la mesa: pasa a ser un cuerpo rígido de cartón (masa, rebote y roce reales). Cae,
+        /// rebota apenas, se vuelca para donde le toque y queda tendida. "room" limita dónde puede caer.
         /// </summary>
-        public void FallToFloor(float side, Rect room)
+        public void FallToFloor(Rect room)
         {
             CurrentMode = Mode.FloorFall;
-            lieSide = side < 0f ? -1f : 1f;
             Hovered = false;
             Ground = new Vector2(Mathf.Clamp(Ground.x, room.xMin, room.xMax), Mathf.Clamp(Ground.y, room.yMin, room.yMax));
-            lieRest = -ctx.SurfaceY + LieHalfThickness;
-            apexLift = Mathf.Max(Lift, lieRest + 0.5f);
-            Lift = apexLift;
-            vy = PopSpeed;                                   // primero rebota hacia arriba, ligeramente
-            landed = false;
-            lyingYaw = (FaceCamera ? ctx.CameraYaw : 0f) + yawTurn;      // queda orientada como cayó, sin seguir a la cámara
-            yawFrozen = true;
-            faceBlend = 0f;
-            var col = GetComponent<BoxCollider>();
-            if (col != null) col.enabled = false;
+
+            // La selección con el cursor ya no aplica y no debe chocar con nada.
+            var pick = GetComponent<BoxCollider>();
+            if (pick != null) pick.enabled = false;
+
+            // Forma de colisión: casco convexo de la silueta, con su grosor (la lámina fina de verdad).
+            if (cardboardPhysics == null)
+                cardboardPhysics = new PhysicsMaterial("Cardboard")
+                {
+                    bounciness = CardboardBounciness, dynamicFriction = 0.5f, staticFriction = 0.6f,
+                    frictionCombine = PhysicsMaterialCombine.Average, bounceCombine = PhysicsMaterialCombine.Average
+                };
+            var hull = PolygonUtils.ConvexHull(new List<Vector2>(Data.Polygon), 20);
+            hullMesh = CardboardMeshBuilder.Build(hull, Mathf.Max(Data.Thickness, 0.08f), 1f);
+            hullGo = new GameObject("PhysicsHull");
+            hullGo.layer = CreatureLayer;
+            hullGo.transform.SetParent(transform, false);
+            hullGo.transform.localScale = Vector3.one * worldScale;
+            hullCol = hullGo.AddComponent<MeshCollider>();
+            hullCol.convex = true;
+            hullCol.sharedMesh = hullMesh;
+            hullCol.sharedMaterial = cardboardPhysics;
+
+            // Se ve tal cual es: sin aplastado ni balanceo.
+            squash = 1f; landSquash = 0f; roll = 0f; popScale = 1f; hoverScale = 1f;
+            visual.localScale = Vector3.one * worldScale;
+            visual.localRotation = Quaternion.identity;
+            visual.localPosition = Vector3.zero;
+
+            float yaw = (FaceCamera ? ctx.CameraYaw : 0f) + yawTurn;
+            transform.SetPositionAndRotation(new Vector3(Ground.x, ctx.SurfaceY + Lift, Ground.y), Quaternion.Euler(0f, yaw, 0f));
+
+            rb = gameObject.AddComponent<Rigidbody>();
+            rb.mass = 0.3f;
+            rb.linearDamping = 0.25f;                       // algo de aire: una lámina no cae como un plomo
+            rb.angularDamping = 0.35f;
+            rb.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;   // es muy fina: no debe atravesar el suelo
+            rb.interpolation = RigidbodyInterpolation.Interpolate;
+            rb.maxLinearVelocity = 16f;                     // una lámina tan fina no debe cruzar el suelo en un solo paso
+            rb.maxDepenetrationVelocity = 4f;
+            // Conserva lo que traía el cursor al soltarla y un pequeñísimo giro al azar (nada cae perfectamente recto).
+            rb.linearVelocity = Vector3.ClampMagnitude(new Vector3(gVel.x, 0f, gVel.y), 18f);
+            rb.angularVelocity = new Vector3(Random.Range(-1.2f, 1.2f), Random.Range(-0.5f, 0.5f), Random.Range(-0.6f, 0.6f));
+
+            physTimer = 0f;
+            restTimer = 0f;
+            lieTimer = 0f;
         }
 
         void TickFloorFall(float dt)
         {
-            roll = Mathf.SmoothDamp(roll, 0f, ref rollVel, 0.1f, Mathf.Infinity, dt);
-            vy -= Gravity * dt;
-            Lift += vy * dt;
-
-            if (!landed)
-            {
-                if (vy > 0f)
-                {
-                    // Sube: se estira un poco y se inclina hacia su lado (toma impulso).
-                    apexLift = Mathf.Max(apexLift, Lift);
-                    float rise = 1f - Mathf.Clamp01(vy / PopSpeed);                 // 0 al soltar .. 1 en la cima
-                    lieAngle = lieSide * LeanDegrees * Mathf.SmoothStep(0f, 1f, rise);
-                    squash = Mathf.Lerp(squash, 1f + 0.10f * (1f - rise), 14f * dt);
-                }
-                else
-                {
-                    // Cae: se vuelca de frente o de espaldas; al tocar el suelo ya está tendida.
-                    float fallen = Mathf.Clamp01(1f - (Lift - lieRest) / Mathf.Max(0.01f, apexLift - lieRest));
-                    float e = fallen * fallen * (3f - 2f * fallen);
-                    lieAngle = lieSide * Mathf.Lerp(LeanDegrees, 90f, e);
-                    squash = Mathf.Lerp(squash, 1f, 10f * dt);
-                }
-            }
-
-            if (Lift <= lieRest)
-            {
-                Lift = lieRest;
-                lieAngle = lieSide * 90f;
-                landed = true;
-                if (-vy > 3f)
-                {
-                    landSquash = Mathf.Clamp(-vy * 0.02f, 0.04f, 0.15f);
-                    vy = -vy * 0.30f;                                    // rebota un poco, plana
-                }
-                else
-                {
-                    vy = 0f;
-                    CurrentMode = Mode.FloorLying;
-                    lieTimer = 0f;
-                }
-            }
+            physTimer += dt;
+            // En reposo: casi sin velocidad un rato (o demasiado tiempo para esperar).
+            bool slow = rb.linearVelocity.sqrMagnitude < 0.04f && rb.angularVelocity.sqrMagnitude < 0.09f;
+            restTimer = slow ? restTimer + dt : 0f;
+            if (restTimer > 0.5f || physTimer > 9f) SettleOnFloor();
         }
 
-        void TickFloorLying(float dt)
+        /// <summary>Queda tendida donde terminó: se congela el cuerpo y se anota su pose.</summary>
+        void SettleOnFloor()
         {
-            lieTimer += dt;
-            landSquash = Mathf.MoveTowards(landSquash, 0f, dt * 0.6f);
-            Lift = lieRest;
+            transform.SetPositionAndRotation(rb.position, rb.rotation);       // sin interpolación: la pose física exacta
+            float low = LowestPointY;
+            rb.linearVelocity = Vector3.zero;
+            rb.angularVelocity = Vector3.zero;
+            rb.isKinematic = true;
+            poseRot = transform.rotation;
+            restOffsetY = transform.position.y - low;                         // del origen a su punto más bajo
+            CurrentMode = Mode.FloorLying;
+            lieTimer = 0f;
         }
 
-        /// <summary>Reaparece sobre la mesa tendida igual que cayó (de frente o de espaldas), con un "pop".</summary>
+        void TickFloorLying(float dt) { lieTimer += dt; }
+
+        /// <summary>Reaparece sobre la mesa tendida igual que cayó (misma pose), con un "pop".</summary>
         public void AppearOnTable(Vector2 ground)
         {
+            if (hullGo != null) { Scenery.Kill(hullGo); hullGo = null; hullCol = null; }
+            if (hullMesh != null) { Scenery.Kill(hullMesh); hullMesh = null; }
+            if (rb != null) { Scenery.Kill(rb); rb = null; }
+
             Ground = ground;
-            lieRest = LieHalfThickness;
-            Lift = lieRest;
-            vy = 0f;
+            Lift = restOffsetY;                          // su punto más bajo apoya sobre el tapete
             landSquash = 0f;
+            squash = 1f;
             CurrentMode = Mode.Lying;
             lieTimer = 0f;
             spawnT = 0f;
@@ -371,7 +403,7 @@ namespace CardboardPets.Table
             lieTimer += dt;
             spawnT += dt / 0.35f;
             popScale = HopAnimation.EaseOutBack(Mathf.Min(spawnT, 1f));
-            Lift = lieRest;
+            Lift = restOffsetY;
             if (lieTimer >= 0.35f + LyingPause)
             {
                 CurrentMode = Mode.StandUp;
@@ -379,25 +411,19 @@ namespace CardboardPets.Table
             }
         }
 
-        /// <summary>Se para de forma simple (sin gestos): gira sobre su base hasta quedar de pie y mira a la cámara.</summary>
+        /// <summary>Se para de forma simple (sin gestos): gira desde su pose tendida hasta quedar de pie mirando a la cámara.</summary>
         void TickStandUp(float dt)
         {
             standT += dt;
             float u = Mathf.Clamp01(standT / StandUpDuration);
             float e = u * u * (3f - 2f * u);
-            lieAngle = lieSide * 90f * (1f - e);
-            faceBlend = e;
-            Lift = LieHalfThickness * Mathf.Abs(Mathf.Sin(lieAngle * Mathf.Deg2Rad));
-            squash = 1f;
+            Lift = Mathf.Lerp(restOffsetY, 0f, e);
 
             if (u >= 1f)
             {
-                lieAngle = 0f;
                 Lift = 0f;
-                yawFrozen = false;
-                faceBlend = 0f;
-                var col = GetComponent<BoxCollider>();
-                if (col != null) col.enabled = true;
+                var pick = GetComponent<BoxCollider>();
+                if (pick != null) pick.enabled = true;
                 CurrentMode = Mode.Idle;
                 idleTimer = Random.Range(0.6f, 1.4f);
             }
@@ -587,6 +613,13 @@ namespace CardboardPets.Table
             float target = (Hovered && CurrentMode != Mode.Held) ? 1.06f : 1f;
             hoverScale = dt > 0f ? Mathf.Lerp(hoverScale, target, 12f * dt) : target;
 
+            // Mientras es un cuerpo físico el motor de física mueve el transform: aquí no se toca.
+            if (CurrentMode == Mode.FloorFall || CurrentMode == Mode.FloorLying)
+            {
+                UpdateRing(dt);
+                return;
+            }
+
             float s = worldScale * hoverScale * popScale;
             float sy = Mathf.Max(0.3f, squash * (1f - landSquash));
             float sx = 1f / Mathf.Sqrt(sy);
@@ -594,16 +627,21 @@ namespace CardboardPets.Table
             // Agarrada, la criatura cuelga de su punto más alto: el balanceo gira alrededor de ese punto.
             float hb = CurrentMode == Mode.Held ? 1f : 0f;
             heldBlend = dt > 0f ? Mathf.MoveTowards(heldBlend, hb, dt * 7f) : hb;
-            // Tendida o levantándose: se vuelca sobre su base (eje X) y el balanceo es el de pie.
-            Quaternion rot = Quaternion.Euler(lieAngle, 0f, 0f) * Quaternion.Euler(0f, 0f, roll);
+            Quaternion rot = Quaternion.Euler(0f, 0f, roll);
             Vector3 pivot = new Vector3(topLocal.x * sx * s, topLocal.y * sy * s, 0f) * heldBlend;
             visual.localRotation = rot;
             visual.localPosition = pivot - rot * pivot;
 
             transform.position = new Vector3(Ground.x, ctx.SurfaceY + Lift, Ground.y);
             float camYaw = (FaceCamera ? ctx.CameraYaw : 0f) + yawTurn;
-            float yaw = yawFrozen ? Mathf.LerpAngle(lyingYaw, camYaw, faceBlend) : camYaw;
-            transform.rotation = Quaternion.Euler(0f, yaw, 0f);
+            Quaternion upright = Quaternion.Euler(0f, camYaw, 0f);
+            if (CurrentMode == Mode.Lying) transform.rotation = poseRot;
+            else if (CurrentMode == Mode.StandUp)
+            {
+                float u = Mathf.Clamp01(standT / StandUpDuration);
+                transform.rotation = Quaternion.Slerp(poseRot, upright, u * u * (3f - 2f * u));
+            }
+            else transform.rotation = upright;
 
             UpdateRing(dt);
         }

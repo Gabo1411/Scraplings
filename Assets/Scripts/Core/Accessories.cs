@@ -37,21 +37,20 @@ namespace CardboardPets.Core
     {
         static readonly List<AccessoryData> library = new List<AccessoryData>();
         static readonly List<PlacedAccessory> placed = new List<PlacedAccessory>();
-        static int counter;
+
+        /// <summary>Nombre cuando el jugador no escribe ninguno (sin número: no hay contador).</summary>
+        public const string DefaultName = "Accesorio";
 
         public static IReadOnlyList<AccessoryData> Library => library;
         public static List<PlacedAccessory> Placed => placed;
 
-        public static string NextDefaultName() => "Accesorio " + (counter + 1);
-        public static int Counter => counter;
 
         /// <summary>Reemplaza la bandeja (al cargar una partida guardada) y rehace las miniaturas.</summary>
-        public static void Restore(IEnumerable<AccessoryData> loaded, int savedCounter)
+        public static void Restore(IEnumerable<AccessoryData> loaded)
         {
             library.Clear();
             placed.Clear();
             foreach (var d in loaded) { d.Thumb = AccessoryThumb.Build(d); library.Add(d); }
-            counter = Mathf.Max(savedCounter, library.Count);
         }
 
         /// <summary>Normaliza el polígono (centro de su caja en el origen, mayor dimensión 1) y guarda el accesorio.</summary>
@@ -63,10 +62,9 @@ namespace CardboardPets.Core
             foreach (var pt in polygon) list.Add((pt - b.center) * k);
             PolygonUtils.EnsureCounterClockwise(list);          // la extrusión espera sentido antihorario
 
-            counter++;
             var data = new AccessoryData
             {
-                Name = string.IsNullOrWhiteSpace(name) ? "Accesorio " + counter : name.Trim(),
+                Name = string.IsNullOrWhiteSpace(name) ? DefaultName : name.Trim(),
                 Polygon = list.ToArray(),
                 Thickness = thickness,
                 Face = face,

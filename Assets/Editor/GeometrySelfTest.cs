@@ -305,6 +305,40 @@ namespace CardboardPets.EditorTools
                 AccessoryStore.ClearPlaced();
             }
 
+            // 8b) Corte sobre rieles: el progreso se mide sobre el contorno y no salta a tramos cercanos
+            {
+                var square = new ContourPath(new List<Vector2> { new(0, 0), new(2, 0), new(2, 2), new(0, 2) });
+                Check("corte: longitud del contorno cerrado", Mathf.Abs(square.Length - 8f) < 1e-4f);
+                Check("corte: punto a una distancia de arco", Vector2.Distance(square.PointAt(3f), new Vector2(2f, 1f)) < 1e-4f &&
+                                                              Vector2.Distance(square.PointAt(5f), new Vector2(1f, 2f)) < 1e-4f &&
+                                                              Vector2.Distance(square.PointAt(8f), Vector2.zero) < 1e-4f);
+
+                // Un lazo cuyo final queda pegado al inicio (el caso que antes cerraba "en corto").
+                var loop = new List<Vector2>();
+                for (float x = 0f; x <= 4f; x += 0.05f) loop.Add(new Vector2(x, 0f));
+                for (float y = 0.05f; y <= 3f; y += 0.05f) loop.Add(new Vector2(4f, y));
+                for (float x = 3.95f; x >= 0f; x -= 0.05f) loop.Add(new Vector2(x, 3f));
+                for (float y = 2.95f; y >= 0.12f; y -= 0.05f) loop.Add(new Vector2(0.03f, y));   // termina a 0.12 del inicio
+                var path = new ContourPath(loop);
+                float sCut = 0f; bool monotonic = true; float maxJump = 0f;
+                foreach (var m in loop)
+                {
+                    float sProj = path.ProjectInWindow(m, sCut, 0.7f, 3.0f, out _);
+                    maxJump = Mathf.Max(maxJump, sProj - sCut);
+                    if (sProj < sCut - 0.75f) monotonic = false;
+                    sCut = Mathf.Max(sCut, sProj);
+                }
+                Check("corte: sigue el contorno de principio a fin sin saltos", monotonic && maxJump < 0.6f && sCut > path.Length - 0.3f,
+                      $"(recorrió {sCut:0.00} de {path.Length:0.00}, salto máx {maxJump:0.00})");
+
+                // Con la hoja recién empezada (cerca del inicio), un mouse que roza el final del trazo NO debe saltar allí.
+                var nearEnd = new Vector2(0.03f, 0.2f);
+                float globalS = path.ProjectInWindow(nearEnd, 0.5f, 1000f, 1000f, out _);
+                float windowS = path.ProjectInWindow(nearEnd, 0.5f, 0.7f, 3.0f, out _);
+                Check("corte: la ventana evita saltar del inicio al final del trazo", globalS > path.Length - 1f && windowS < 4f,
+                      $"(sin ventana s={globalS:0.00}; con ventana s={windowS:0.00})");
+            }
+
             // 9) Guardado local y tacho de basura
             {
                 string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "cardboardpets_test_" + System.Guid.NewGuid().ToString("N"));
@@ -312,8 +346,8 @@ namespace CardboardPets.EditorTools
                 var poly = PolygonUtils.NormalizeToBase(sq, CreatureStore.StandardSize);
 
                 // Partimos de cero: los bloques anteriores dejaron accesorios en la bandeja.
-                CreatureStore.Restore(new List<CreatureData>(), 0);
-                AccessoryStore.Restore(new List<AccessoryData>(), 0);
+                CreatureStore.Restore(new List<CreatureData>());
+                AccessoryStore.Restore(new List<AccessoryData>());
 
                 var accData = AccessoryStore.Add(Star(), "Estrella guardada", CardboardTextures.CreateTinted(Color.green, 64, 2), 0.09f);
                 var withFace = CreatureStore.Add(poly, CardboardTextures.CreateTinted(Color.magenta, 64, 3), 0.25f, "Bobi");
@@ -325,13 +359,25 @@ namespace CardboardPets.EditorTools
                 });
                 var plainOne = CreatureStore.Add(poly, null, 0.25f);
 
+                // Nombres por defecto: sin número y sin contador
+                var unnamed = CreatureStore.Add(poly, null, 0.25f);
+                var blank = CreatureStore.Add(poly, null, 0.25f, "   ");
+                var accUnnamed = AccessoryStore.Add(Star());
+                Check("nombres: sin escribir nada no lleva número", unnamed.Name == "Scrapling" && blank.Name == "Scrapling" && accUnnamed.Name == "Accesorio",
+                      $"({unnamed.Name}, {blank.Name}, {accUnnamed.Name})");
+                CreatureStore.Remove(unnamed); CreatureStore.Remove(blank);
+                var pipa = CreatureStore.Add(poly, null, 0.25f, "  Pipa ");
+                Check("nombres: un nombre escrito se conserva sin espacios sobrantes", pipa.Name == "Pipa");
+                CreatureStore.Remove(pipa);
+                AccessoryStore.Restore(new List<AccessoryData> { accData });
+
                 Check("guardado: escribe el archivo", SaveSystem.SaveTo(dir) && System.IO.File.Exists(System.IO.Path.Combine(dir, "game.json")));
                 string wantId = withFace.Id, wantAccId = accData.Id;
                 int pngs = System.IO.Directory.GetFiles(dir, "*.png").Length;
                 Check("guardado: una textura por pintura (criatura + accesorio)", pngs == 2, $"({pngs})");
 
-                CreatureStore.Restore(new List<CreatureData>(), 0);
-                AccessoryStore.Restore(new List<AccessoryData>(), 0);
+                CreatureStore.Restore(new List<CreatureData>());
+                AccessoryStore.Restore(new List<AccessoryData>());
                 Check("guardado: la memoria quedó vacía antes de cargar", CreatureStore.Count == 0 && AccessoryStore.Library.Count == 0);
 
                 Check("guardado: carga el archivo", SaveSystem.LoadFrom(dir));
@@ -359,8 +405,8 @@ namespace CardboardPets.EditorTools
                 System.IO.File.WriteAllText(System.IO.Path.Combine(dir, "game.json"), "{ esto no es json válido");
                 Check("guardado: un archivo dañado no se carga", !SaveSystem.LoadFrom(dir));
 
-                CreatureStore.Restore(new List<CreatureData>(), 0);
-                AccessoryStore.Restore(new List<AccessoryData>(), 0);
+                CreatureStore.Restore(new List<CreatureData>());
+                AccessoryStore.Restore(new List<AccessoryData>());
                 try { System.IO.Directory.Delete(dir, true); } catch { }
 
                 // Cesto de la interfaz: zona, apertura sincronizada con la tirada
@@ -407,8 +453,23 @@ namespace CardboardPets.EditorTools
                 Check("cesto: ya no se puede agarrar", !go.GetComponent<BoxCollider>().enabled);
                 Object.DestroyImmediate(go);
 
-                // Caída al suelo: se vuelca de frente o de espaldas, queda tendida, reaparece en la mesa igual y se levanta
-                foreach (float side in new[] { -1f, 1f })
+                // Envolvente convexa para el collider
+                var hullIn = new List<Vector2> { new(0, 0), new(4, 0), new(4, 3), new(0, 3), new(2, 1.5f), new(1, 1), new(3, 2) };
+                var hullOut = PolygonUtils.ConvexHull(hullIn, 24);
+                Check("físicas: envolvente convexa de la silueta", hullOut.Count == 4 && PolygonUtils.SignedArea(hullOut) > 11.9f, $"({hullOut.Count} puntos)");
+                var manyPts = new List<Vector2>();
+                for (int i = 0; i < 100; i++) { float an = i / 100f * Mathf.PI * 2f; manyPts.Add(new Vector2(Mathf.Cos(an), Mathf.Sin(an))); }
+                Check("físicas: la envolvente se limita en cantidad de puntos", PolygonUtils.ConvexHull(manyPts, 20).Count <= 20);
+
+                // Caída al suelo con físicas reales: rebote de cartón, sin atravesar el suelo, queda tendida
+                var prevMode = Physics.simulationMode;
+                var prevGravity = Physics.gravity;
+                Physics.simulationMode = SimulationMode.Script;
+                Physics.gravity = new Vector3(0f, -PhysicsWorld.Gravity, 0f);
+                var floor = new GameObject("TestFloor");
+                floor.transform.position = new Vector3(0f, -1f, 0f);
+                floor.AddComponent<BoxCollider>().size = new Vector3(100f, 2f, 100f);
+                try
                 {
                     var d2 = CreatureStore.Add(poly, null, 0.25f);
                     var g2 = new GameObject("FloorTestCreature");
@@ -417,42 +478,57 @@ namespace CardboardPets.EditorTools
                     a2.SpawnAt(new Vector2(7f, 5f), false);
                     a2.Grab(1.4f);
                     for (int i = 0; i < 30; i++) a2.Tick(1f / 60f);
-                    a2.FallToFloor(side, new Rect(-19f, -17f, 38f, 34f));
+                    a2.FallToFloor(new Rect(-19f, -17f, 38f, 34f));
                     Check("suelo: no se puede agarrar mientras cae", !a2.CanBeGrabbed && a2.CurrentMode == CreatureActor.Mode.FloorFall);
 
-                    float tt = 0f; bool lying = false;
-                    float startY = a2.transform.position.y, maxY = startY, tiltAtApex = 0f; bool wasRising = false, apexSeen = false;
-                    for (int i = 0; i < 400 && !lying; i++)
+                    float startLow = a2.LowestPointY, minLow = startLow, peakAfterImpact = 0f;
+                    bool impacted = false, wasFalling = false; float tt = 0f;
+                    for (int i = 0; i < 500 && a2.CurrentMode == CreatureActor.Mode.FloorFall; i++)
                     {
-                        a2.Tick(1f / 60f); tt += 1f / 60f;
-                        float y = a2.transform.position.y;
-                        if (y > startY + 0.05f) wasRising = true;                                    // rebota hacia arriba al soltarla
-                        if (y > maxY) maxY = y; else if (wasRising && !apexSeen) { apexSeen = true; tiltAtApex = Mathf.Abs(a2.LieAngle); }
-                        lying = a2.CurrentMode == CreatureActor.Mode.FloorLying;
+                        Physics.Simulate(0.01f); Physics.Simulate(0.01f);      // pasos de 0.01 s, como en el juego
+                        a2.Tick(0.02f); tt += 0.02f;
+                        float low = a2.LowestPointY;
+                        minLow = Mathf.Min(minLow, low);
+                        float vyNow = a2.PhysicsVelocity.y;
+                        if (vyNow < -1f) wasFalling = true;
+                        if (wasFalling && !impacted && low < 0.15f) impacted = true;
+                        if (impacted) peakAfterImpact = Mathf.Max(peakAfterImpact, low);
                     }
-                    Check($"suelo ({side:+0;-0}): rebota ligeramente antes de caer", wasRising && maxY - startY > 0.2f && maxY - startY < 1.2f, $"(sube {maxY - startY:0.00})");
-                    Check("suelo: en la cima ya se inclina hacia su lado, aún lejos de estar tendida", tiltAtApex > 5f && tiltAtApex < 40f, $"({tiltAtApex:0.0}°)");
-                    Check($"suelo ({side:+0;-0}): queda tendida en el suelo", lying && tt < 1.8f && Mathf.Abs(a2.LieAngle - side * 90f) < 0.5f,
-                          $"(t={tt:0.00}, ángulo={a2.LieAngle:0.0})");
-                    Check("suelo: está por debajo de la mesa", a2.transform.position.y < ctx.SurfaceY - 1f, $"(y={a2.transform.position.y:0.00})");
+                    float fallH = startLow;
+                    Check("suelo: cae, se asienta y queda tendida", a2.CurrentMode == CreatureActor.Mode.FloorLying && tt < 8f, $"(modo={a2.CurrentMode}, t={tt:0.0})");
+                    // (En modo edición no actúa la detección continua de colisiones, por eso se tolera un hundimiento breve.)
+                    Check("suelo: no cruza el suelo y queda apoyada encima", minLow > -0.4f && a2.LowestPointY > -0.05f,
+                          $"(mínimo={minLow:0.000}, final={a2.LowestPointY:0.000})");
+                    Check("suelo: el rebote es el de una pieza de cartón (muy ligero)", impacted && peakAfterImpact < 0.3f * fallH,
+                          $"(rebota {peakAfterImpact:0.00} tras caer {fallH:0.00})");
+                    Check("suelo: terminó apoyada en el suelo", a2.LowestPointY < 0.3f, $"({a2.LowestPointY:0.00})");
 
+                    Quaternion lyingRot = g2.transform.rotation;
                     float w = 0f;
-                    while (!a2.ReadyToRespawn && w < 3f) { a2.Tick(1f / 60f); w += 1f / 60f; }
+                    while (!a2.ReadyToRespawn && w < 3f) { a2.Tick(0.02f); w += 0.02f; }
                     Check("suelo: pasado un momento está lista para reaparecer", a2.ReadyToRespawn && w > 0.5f, $"(w={w:0.00})");
 
                     a2.AppearOnTable(new Vector2(0.5f, 0f));
-                    Check("mesa: reaparece tendida con la misma pose", a2.CurrentMode == CreatureActor.Mode.Lying && Mathf.Abs(a2.LieAngle - side * 90f) < 0.5f);
+                    a2.Tick(0.02f);
+                    Check("mesa: reaparece tendida con la misma pose",
+                          a2.CurrentMode == CreatureActor.Mode.Lying && Quaternion.Angle(g2.transform.rotation, lyingRot) < 0.5f);
 
                     float u = 0f; bool wasStanding = false;
                     while (a2.CurrentMode != CreatureActor.Mode.Idle && u < 8f)
                     {
-                        a2.Tick(1f / 60f); u += 1f / 60f;
+                        a2.Tick(0.02f); u += 0.02f;
                         if (a2.CurrentMode == CreatureActor.Mode.StandUp) wasStanding = true;
                     }
                     Check("mesa: se para de forma simple (sin la animación larga de levantarse)",
-                          wasStanding && a2.CurrentMode == CreatureActor.Mode.Idle && Mathf.Abs(a2.LieAngle) < 0.01f && u < 1.4f, $"(t={u:0.00})");
-                    Check("mesa: ya de pie se puede agarrar", a2.CanBeGrabbed && go == null || a2.CanBeGrabbed);
+                          wasStanding && a2.CurrentMode == CreatureActor.Mode.Idle && u < 1.4f, $"(t={u:0.00})");
+                    Check("mesa: queda de pie y se puede agarrar", Vector3.Dot(g2.transform.up, Vector3.up) > 0.999f && a2.CanBeGrabbed);
                     Object.DestroyImmediate(g2);
+                }
+                finally
+                {
+                    Physics.simulationMode = prevMode;
+                    Physics.gravity = prevGravity;
+                    Object.DestroyImmediate(floor);
                 }
                 Object.DestroyImmediate(plain);
                 CreatureStore.Clear();

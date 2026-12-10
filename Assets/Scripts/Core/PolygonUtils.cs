@@ -71,6 +71,43 @@ namespace CardboardPets.Core
             return inside ? 0f : best;
         }
 
+        // ---------------------------------------------------------------- Envolvente convexa
+
+        /// <summary>
+        /// Envolvente convexa (antihoraria) de un conjunto de puntos, con a lo sumo maxPoints vértices
+        /// (se reparten de forma pareja si hay más). Sirve para colliders convexos baratos.
+        /// </summary>
+        public static List<Vector2> ConvexHull(IList<Vector2> points, int maxPoints = 24)
+        {
+            var pts = new List<Vector2>(points);
+            pts.Sort((a, b) => a.x != b.x ? a.x.CompareTo(b.x) : a.y.CompareTo(b.y));
+            if (pts.Count < 3) return pts;
+
+            var hull = new List<Vector2>();
+            for (int pass = 0; pass < 2; pass++)
+            {
+                int start = hull.Count;
+                for (int i = 0; i < pts.Count; i++)
+                {
+                    var p = pass == 0 ? pts[i] : pts[pts.Count - 1 - i];
+                    while (hull.Count >= start + 2 && Cross(hull[hull.Count - 2], hull[hull.Count - 1], p) <= 0f)
+                        hull.RemoveAt(hull.Count - 1);
+                    hull.Add(p);
+                }
+                hull.RemoveAt(hull.Count - 1);
+            }
+
+            if (hull.Count > maxPoints)
+            {
+                var reduced = new List<Vector2>(maxPoints);
+                for (int i = 0; i < maxPoints; i++) reduced.Add(hull[Mathf.Min(hull.Count - 1, Mathf.RoundToInt(i * (hull.Count / (float)maxPoints)))]);
+                return reduced;
+            }
+            return hull;
+        }
+
+        static float Cross(Vector2 o, Vector2 a, Vector2 b) => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+
         // ---------------------------------------------------------------- Simplificación
 
         /// <summary>Ramer-Douglas-Peucker sobre un polígono cerrado.</summary>
