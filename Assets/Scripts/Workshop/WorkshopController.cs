@@ -113,11 +113,11 @@ namespace CardboardPets.Workshop
 
             // Marca amarilla del punto desde donde se puede empezar (o seguir) a cortar.
             var yellow = new Color(1f, 0.88f, 0.12f);
-            startRing = MakeLine("StartRing", yellow, 0.06f, -0.45f);
+            startRing = MakeLine("StartRing", new Color(yellow.r, yellow.g, yellow.b, 0.85f), 0.028f, -0.45f);
             startRing.loop = true;
             startRing.positionCount = 48;
             startRing.enabled = false;
-            startDot = MakeLine("StartDot", yellow, 0.26f, -0.46f);
+            startDot = MakeLine("StartDot", yellow, 0.12f, -0.46f);
             startDot.numCapVertices = 10;
             startDot.positionCount = 2;
             startDot.enabled = false;
@@ -392,8 +392,10 @@ namespace CardboardPets.Workshop
             startRing.enabled = startDot.enabled = show;
             if (!show) return;
 
-            float pulse = 1f + 0.08f * Mathf.Sin(Time.time * 4.5f);
-            float r = startRadius * pulse;
+            // Minimalista: aro fino y punto pequeño, con un latido suave. El aro es algo más chico que la zona
+            // real de inicio (startRadius), así que dentro del aro siempre funciona.
+            float pulse = 1f + 0.04f * Mathf.Sin(Time.time * 3.2f);
+            float r = startRadius * 0.62f * pulse;
             for (int i = 0; i < 48; i++)
             {
                 float a = i / 48f * Mathf.PI * 2f;
