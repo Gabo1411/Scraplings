@@ -272,7 +272,7 @@ namespace CardboardPets.Painting
 
             Quaternion rot = Quaternion.Euler(pitch, yaw, 0f);
             Vector3 pos = focus - rot * Vector3.forward * dist;
-            pos -= rot * Vector3.right * (1.7f * dist / 9.5f);          // el foco queda a la derecha del panel
+            pos -= rot * Vector3.right * (1.7f * dist / 9.5f * UiTheme.PanelOpenAmount);   // a la derecha del panel; centrado si está plegado
             cam.transform.SetPositionAndRotation(pos, rot);
         }
 

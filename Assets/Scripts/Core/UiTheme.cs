@@ -138,6 +138,71 @@ namespace CardboardPets.Core
             return value;
         }
 
+        // ------------------------------------------------------------------ Paneles plegables
+
+        const string CollapsePref = "ui.panelsCollapsed";
+        static bool collapsed = PlayerPrefs.GetInt(CollapsePref, 0) == 1;
+        static float slide = collapsed ? 0f : 1f;            // 1 = abierto, 0 = plegado (con animación)
+
+        /// <summary>0 = menús plegados, 1 = abiertos (con la animación). Sirve para recentrar la vista cuando el panel se pliega.</summary>
+        public static float PanelOpenAmount => slide * slide * (3f - 2f * slide);
+
+        /// <summary>Los menús laterales están plegados. Se recuerda entre escenas y entre sesiones.</summary>
+        public static bool PanelsCollapsed
+        {
+            get => collapsed;
+            set { collapsed = value; PlayerPrefs.SetInt(CollapsePref, value ? 1 : 0); }
+        }
+
+        /// <summary>
+        /// Panel lateral plegable. Dibuja el panel con su título y un botón "◀" para plegarlo; plegado queda solo
+        /// una pestaña "▶ Menú" en la esquina. También se pliega y se abre con la tecla Tab. Desliza al cambiar.
+        /// Abre además el área de GUILayout del contenido (fuera de pantalla si está plegado): quien llama
+        /// cierra con GUILayout.EndArea(). panel se actualiza con el rectángulo que ocupa ahora (para bloquear
+        /// el mouse sobre la interfaz). Devuelve true si el menú está abierto.
+        /// </summary>
+        public static bool BeginPanel(ref Rect panel, string title, float padX = 12f, float padTop = 36f, float padVertical = 46f)
+        {
+            Begin();
+            Event e = Event.current;
+
+            // Tab pliega o abre (salvo que se esté escribiendo en un campo de texto).
+            if (e.type == EventType.KeyDown && e.keyCode == KeyCode.Tab && GUIUtility.keyboardControl == 0)
+            {
+                PanelsCollapsed = !collapsed;
+                e.Use();
+            }
+            // El deslizamiento avanza una sola vez por cuadro (en el evento Layout), así todos los eventos ven lo mismo.
+            if (e.type == EventType.Layout)
+                slide = Mathf.MoveTowards(slide, collapsed ? 0f : 1f, Mathf.Min(Time.unscaledDeltaTime, 0.05f) * 6f);
+
+            float t = slide * slide * (3f - 2f * slide);                       // suavizado
+            Rect full = panel;
+            Rect drawn = new Rect(full.x - (1f - t) * (full.width + 24f), full.y, full.width, full.height);
+            var tab = new Rect(full.x, full.y, 86f, 36f);
+
+            if (t > 0.001f)
+            {
+                GUI.Box(drawn, title);
+                if (GUI.Button(new Rect(drawn.xMax - 38f, drawn.y + 7f, 30f, 24f), "◀")) PanelsCollapsed = true;
+            }
+            if (t < 0.999f)
+            {
+                var prev = GUI.color;
+                GUI.color = new Color(1f, 1f, 1f, 1f - t);
+                if (GUI.Button(tab, "▶  Menú") && t < 0.5f) PanelsCollapsed = false;
+                GUI.color = prev;
+            }
+
+            Rect area = t > 0.001f
+                ? new Rect(drawn.x + padX, drawn.y + padTop, drawn.width - padX * 2f, drawn.height - padVertical)
+                : new Rect(-20000f, -20000f, full.width - padX * 2f, full.height - padVertical);     // plegado: sin ver ni tocar nada
+            GUILayout.BeginArea(area);
+
+            panel = t > 0.02f ? drawn : tab;                                    // lo que bloquea al mouse
+            return t > 0.5f;
+        }
+
         /// <summary>Panel con título, dibujado con el estilo del tema.</summary>
         public static void Panel(Rect r, string text)
         {

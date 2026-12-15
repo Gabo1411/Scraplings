@@ -55,9 +55,7 @@ namespace CardboardPets.Workshop
         // Progreso del corte medido a lo largo del contorno (longitud de arco). La hoja solo avanza por una
         // ventana alrededor de ese punto: así no salta a otro tramo cercano (p. ej. si el final del trazo cae
         // pegado al inicio) y el corte puede llegar hasta el final.
-        ContourPath path;                                 // contorno parametrizado por longitud de arco
-        float cutParam;                                   // cuánto del contorno ya se cortó
-        const float WindowBack = 0.7f, WindowAhead = 3.0f;
+        CutFollower follower;                             // la hoja siguiendo la línea (en cualquiera de los dos sentidos)
         static readonly Vector2 PieceOffset = new Vector2(0.9f, -0.6f);
         Material cardboardFace, cardboardEdge, lineMat;
 
@@ -298,9 +296,8 @@ namespace CardboardPets.Workshop
         void BeginCut()
         {
             contour = new List<Vector2>(stroke);
-            path = new ContourPath(contour);
-            contourLength = path.Length;
-            cutParam = 0f;
+            follower = new CutFollower(contour);
+            contourLength = follower.Length;
             RefreshStrokeLine(true);
             trail.Clear();
             trailLine.positionCount = 0;
@@ -315,13 +312,14 @@ namespace CardboardPets.Workshop
         void UpdateCut()
         {
             Vector2 raw = ClampToSheet(MouseWorld());
-            Vector2 anchor = path.PointAt(cutParam);                    // desde aquí se empieza o se sigue
+            Vector2 anchor = follower.Anchor;                           // desde aquí se empieza o se sigue
 
             if (Input.GetMouseButtonDown(0) && !PointerOverPanel())
             {
                 if (Vector2.Distance(raw, anchor) <= startRadius)
                 {
                     cutting = true;
+                    follower.Begin(raw);
                     bladePos = raw;
                     if (trail.Count == 0)
                     {
@@ -341,18 +339,13 @@ namespace CardboardPets.Workshop
 
             if (cutting && Input.GetMouseButton(0))
             {
-                path.ProjectInWindow(raw, cutParam, WindowBack, WindowAhead, out Vector2 closest);
-                Vector2 target = Vector2.Lerp(raw, closest, assist);
                 Vector2 prev = bladePos;
-                bladePos = Vector2.Lerp(bladePos, target, 1f - Mathf.Exp(-followSharpness * Time.deltaTime));
+                follower.Step(raw, assist, Time.deltaTime, followSharpness);
+                bladePos = follower.Blade;
 
                 Vector2 delta = bladePos - prev;
                 bladeMoved = delta.magnitude;
                 if (delta.sqrMagnitude > 1e-8f) bladeDir = Vector2.Lerp(bladeDir, delta.normalized, 0.4f).normalized;
-
-                // El progreso nunca retrocede y se mide sobre el contorno, no sobre el recorrido del mouse.
-                float sb = path.ProjectInWindow(bladePos, cutParam, WindowBack, WindowAhead, out _);
-                cutParam = Mathf.Max(cutParam, sb);
 
                 if (Vector2.Distance(trail[trail.Count - 1], bladePos) >= trailSpacing)
                 {
@@ -368,7 +361,7 @@ namespace CardboardPets.Workshop
             {
                 cutting = false;
                 // Soltar casi al final también cierra la forma (así no hay que clavar el último milímetro).
-                if (contourLength - cutParam <= Mathf.Max(closeRadius * 1.2f, 0.04f * contourLength) &&
+                if (follower.Remaining <= Mathf.Max(closeRadius * 1.2f, 0.04f * contourLength) &&
                     Vector2.Distance(bladePos, contour[0]) <= closeRadius * 1.6f)
                     FinishCut(trail);
             }
@@ -379,11 +372,7 @@ namespace CardboardPets.Workshop
         }
 
         /// <summary>¿La hoja recorrió todo el contorno y volvió al inicio?</summary>
-        bool ReachedEnd()
-        {
-            float slack = Mathf.Max(0.12f, 0.01f * contourLength);
-            return cutParam >= contourLength - slack && Vector2.Distance(bladePos, contour[0]) <= closeRadius;
-        }
+        bool ReachedEnd() => follower.ReachedEnd(closeRadius);
 
         /// <summary>Círculo amarillo con punto central: dónde se puede empezar (o seguir) el corte.</summary>
         void UpdateStartMarker(Vector2 anchor)
@@ -441,7 +430,7 @@ namespace CardboardPets.Workshop
                 trail.Clear();
                 trailLine.positionCount = 0;
                 cutDistance = 0f;
-                cutParam = 0f;
+                follower = new CutFollower(contour);
                 return;
             }
 
@@ -528,8 +517,7 @@ namespace CardboardPets.Workshop
             GUI.matrix = Matrix4x4.Scale(new Vector3(s, s, 1f));
             panelRect = new Rect(10, 10, 320, 450);
 
-            UiTheme.Panel(panelRect, accessoryMode ? "Accesorios · Recorta una pieza" : "Taller · Dibujo y recorte");
-            GUILayout.BeginArea(new Rect(panelRect.x + 12, panelRect.y + 36, panelRect.width - 24, panelRect.height - 46));
+            UiTheme.BeginPanel(ref panelRect, accessoryMode ? "Accesorios · Recorta una pieza" : "Taller · Dibujo y recorte");
 
             string what = accessoryMode ? "el accesorio" : "tu criatura";
             switch (state)
@@ -542,7 +530,7 @@ namespace CardboardPets.Workshop
                     break;
                 case State.Cut:
                     GUILayout.Label("2) Hacé click cerca del inicio de la línea y arrastrá el cúter siguiendo el trazo hasta cerrar la forma.");
-                    GUILayout.Label($"Progreso: {Mathf.Clamp01(cutParam / Mathf.Max(contourLength, 0.01f)) * 100f:0}%");
+                    GUILayout.Label($"Progreso: {Mathf.Clamp01(follower != null ? 1f - follower.Remaining / Mathf.Max(contourLength, 0.01f) : 0f) * 100f:0}%");
                     break;
                 case State.Done:
                     GUILayout.Label(accessoryMode ? "3) ¡Pieza lista!" : "3) ¡Recorte listo!");

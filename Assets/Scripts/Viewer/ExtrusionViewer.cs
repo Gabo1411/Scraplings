@@ -178,8 +178,7 @@ namespace CardboardPets.Viewer
             GUI.matrix = Matrix4x4.Scale(new Vector3(s, s, 1f));
             panelRect = new Rect(10, 10, 320, 270);
 
-            UiTheme.Panel(panelRect, ActiveWork.IsAccessory ? "Accesorios · Extrusión" : "Taller · Extrusión a cartón");
-            GUILayout.BeginArea(new Rect(panelRect.x + 12, panelRect.y + 36, panelRect.width - 24, panelRect.height - 46));
+            UiTheme.BeginPanel(ref panelRect, ActiveWork.IsAccessory ? "Accesorios · Extrusión" : "Taller · Extrusión a cartón");
 
             thickness = UiTheme.LabeledSlider("Grosor", thickness, 0.02f, 0.6f, $"{thickness:0.00}");
 

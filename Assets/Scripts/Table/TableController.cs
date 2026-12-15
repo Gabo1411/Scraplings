@@ -513,8 +513,7 @@ namespace CardboardPets.Table
             DrawNameTags(s);
             panelRect = new Rect(10, 10, 320, 300);
 
-            UiTheme.Panel(panelRect, "Sala de estar · La mesa");
-            GUILayout.BeginArea(new Rect(panelRect.x + 12, panelRect.y + 36, panelRect.width - 24, panelRect.height - 46));
+            UiTheme.BeginPanel(ref panelRect, "Sala de estar · La mesa");
 
             GUILayout.Label($"Criaturas en la mesa: {actors.Count}");
             GUILayout.Label("Click izq sobre una criatura: agarrarla y moverla; soltar para dejarla caer. " +

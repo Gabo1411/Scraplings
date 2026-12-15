@@ -339,6 +339,56 @@ namespace CardboardPets.EditorTools
                       $"(sin ventana s={globalS:0.00}; con ventana s={windowS:0.00})");
             }
 
+            // 8c) La hoja sigue la línea en los dos sentidos, sin quedarse trabada ni "volverse loca"
+            {
+                var cutShapes = new List<(string name, List<Vector2> pts)>();
+                for (int i = 1; i < SampleShapes.Names.Length; i++)
+                {
+                    if (!PolygonUtils.TryClean(SampleShapes.Get(i), 0.0005f, 1e-4f, out var clean, out _)) continue;
+                    Rect bb = PolygonUtils.Bounds(clean);
+                    float k = 6.5f / Mathf.Max(bb.width, bb.height);
+                    var scaled = new List<Vector2>();
+                    foreach (var q in clean) scaled.Add((q - bb.center) * k);
+                    cutShapes.Add((SampleShapes.Names[i], PolygonUtils.Resample(scaled, 0.06f)));
+                }
+                // Un trazo a mano alzada: círculo ondulado cuyo final queda cerca (0,3) del inicio.
+                var free = new List<Vector2>();
+                var rng = new System.Random(5);
+                for (float an = 0f; an < Mathf.PI * 2f - 0.12f; an += 0.025f)
+                {
+                    float rad = 2.6f + 0.25f * Mathf.Sin(an * 5f) + (float)(rng.NextDouble() - 0.5) * 0.04f;
+                    free.Add(new Vector2(Mathf.Cos(an) * rad, Mathf.Sin(an) * rad));
+                }
+                cutShapes.Add(("A mano alzada (final cerca del inicio)", free));
+
+                int bad = 0; string firstBad = "";
+                var allBad = new List<string>();
+                foreach (var (name, pts) in cutShapes)
+                    foreach (int dir in new[] { 1, -1 })
+                        foreach (float speed in new[] { 6f, 25f, 60f })
+                            foreach (float side in new[] { 0f, 0.2f, -0.2f })
+                            {
+                                string r = SimulateCut(pts, dir, speed, side, out bool ok);
+                                if (!ok) { bad++; if (firstBad == "") firstBad = $"{name} sentido {dir} vel {speed} desvío {side}: {r}"; allBad.Add($"{name}|{dir}|{speed}|{side}: {r}"); }
+                            }
+                Check("corte: sigue la línea en ambos sentidos, a distintas velocidades y desvíos, sin saltos ni trabarse",
+                      bad == 0, bad == 0 ? $"({cutShapes.Count} formas)" : $"({bad} fallos; primero: {firstBad})");
+                foreach (var line in allBad) sb.AppendLine("      · " + line);
+
+                // Si el mouse se aleja mucho de la línea, la hoja no corre por su cuenta.
+                var square2 = new List<Vector2>();
+                for (float x = -3f; x <= 3f; x += 0.06f) square2.Add(new Vector2(x, -3f));
+                for (float y = -2.94f; y <= 3f; y += 0.06f) square2.Add(new Vector2(3f, y));
+                for (float x = 2.94f; x >= -3f; x -= 0.06f) square2.Add(new Vector2(x, 3f));
+                for (float y = 2.94f; y > -3f; y -= 0.06f) square2.Add(new Vector2(-3f, y));
+                var f2 = new CutFollower(square2);
+                f2.Begin(new Vector2(-3f, -3f));
+                for (int i = 0; i < 60; i++) f2.Step(new Vector2(-3f + i * 0.05f, -3f), 0.65f, 1f / 60f, 25f);
+                float before = f2.Param;
+                for (int i = 0; i < 120; i++) f2.Step(new Vector2(0f, 9f), 0.65f, 1f / 60f, 25f);      // mouse lejos de la línea
+                Check("corte: con el mouse lejos de la línea no avanza por su cuenta", f2.Param - before < 0.3f, $"(avanzó {f2.Param - before:0.00})");
+            }
+
             // 9) Guardado local y tacho de basura
             {
                 string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "cardboardpets_test_" + System.Guid.NewGuid().ToString("N"));
@@ -537,6 +587,60 @@ namespace CardboardPets.EditorTools
             sb.AppendLine(fails == 0 ? "RESULTADO: todo OK" : $"RESULTADO: {fails} FALLOS");
             Debug.Log(sb.ToString());
             if (Application.isBatchMode) EditorApplication.Exit(fails == 0 ? 0 : 1);
+        }
+
+        /// <summary>
+        /// Simula a alguien cortando: el mouse recorre el contorno (en el sentido dir) a "speed" unidades/s, con un desvío lateral
+        /// y un poco de temblor. Verifica que la hoja avance con el mouse (sin quedarse atrás ni adelantarse) y que cierre la forma.
+        /// </summary>
+        static string SimulateCut(List<Vector2> contour, int dir, float speed, float lateral, out bool ok)
+        {
+            ok = true;
+            var truth = dir > 0 ? new List<Vector2>(contour) : Reversed(contour);
+            var path = new ContourPath(truth);
+            var f = new CutFollower(contour);
+            var rnd = new System.Random(11);
+            float L = path.Length, dt = 1f / 60f, s = 0f;
+            Vector2 start = contour[0];
+            f.Begin(start + new Vector2(0.15f, 0.1f));
+
+            float maxLag = 0f, maxLead = 0f;
+            bool finished = false;
+            for (int i = 0; i < 6000 && !finished; i++)
+            {
+                s = Mathf.Min(L, s + speed * dt);
+                Vector2 p = path.PointAt(s);
+                Vector2 tangent = (path.PointAt(Mathf.Min(L, s + 0.05f)) - path.PointAt(Mathf.Max(0f, s - 0.05f))).normalized;
+                Vector2 normal = new Vector2(-tangent.y, tangent.x);
+                Vector2 mouse = p + normal * lateral + new Vector2((float)(rnd.NextDouble() - 0.5), (float)(rnd.NextDouble() - 0.5)) * 0.05f;
+                f.Step(mouse, 0.65f, dt, 25f);
+
+                if (s > 1.0f && s < L - 0.8f)
+                {
+                    if (f.Direction != dir) { ok = false; return $"eligió el sentido {f.Direction}"; }
+                    maxLag = Mathf.Max(maxLag, s - f.Param);
+                    maxLead = Mathf.Max(maxLead, f.Param - s);
+                }
+                if (f.ReachedEnd(0.5f)) finished = true;
+                if (s >= L && i > 0 && !finished)
+                {
+                    // el mouse llegó al final: se le da medio segundo para que la hoja termine de cerrar
+                    for (int k = 0; k < 40 && !finished; k++) { f.Step(start, 0.65f, dt, 25f); finished = f.ReachedEnd(0.5f); }
+                    break;
+                }
+            }
+            float maxAllowedLag = 1.2f + speed * 0.06f;
+            if (!finished) { ok = false; return $"no cerró la forma (recorrió {f.Param:0.0} de {L:0.0})"; }
+            if (maxLead > 1.5f) { ok = false; return $"se adelantó al mouse {maxLead:0.00}"; }
+            if (maxLag > maxAllowedLag) { ok = false; return $"se quedó atrás {maxLag:0.00}"; }
+            return "ok";
+        }
+
+        static List<Vector2> Reversed(List<Vector2> c)
+        {
+            var r = new List<Vector2> { c[0] };
+            for (int i = c.Count - 1; i >= 1; i--) r.Add(c[i]);
+            return r;
         }
 
         class FakeTable : ITableContext

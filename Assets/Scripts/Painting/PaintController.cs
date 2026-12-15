@@ -314,7 +314,7 @@ namespace CardboardPets.Painting
             Vector3 target = new Vector3(0f, sourceBounds.height * 0.5f, 0f);
             Quaternion rot = Quaternion.Euler(pitch, yaw, 0f);
             Vector3 pos = target - rot * Vector3.forward * dist;
-            pos -= rot * Vector3.right * 1.7f;    // la pieza queda a la derecha del panel
+            pos -= rot * Vector3.right * (1.7f * UiTheme.PanelOpenAmount);    // a la derecha del panel; centrada si el panel está plegado
             cam.transform.SetPositionAndRotation(pos, rot);
         }
 
@@ -346,8 +346,7 @@ namespace CardboardPets.Painting
             if (previewing) { DrawPreviewUI(s); return; }
             panelRect = new Rect(10, 10, 330, Mathf.Min(690f, Screen.height / s - 20f));
 
-            UiTheme.Panel(panelRect, ActiveWork.IsAccessory ? "Accesorios · Pintura" : "Personalizar a tu criatura");
-            GUILayout.BeginArea(new Rect(panelRect.x + 10, panelRect.y + 34, panelRect.width - 20, panelRect.height - 42));
+            UiTheme.BeginPanel(ref panelRect, ActiveWork.IsAccessory ? "Accesorios · Pintura" : "Personalizar a tu criatura", 10f, 34f, 42f);
             panelScroll = GUILayout.BeginScrollView(panelScroll);
 
             if (accessories != null)
