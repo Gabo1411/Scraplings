@@ -513,9 +513,7 @@ namespace CardboardPets.EditorTools
 
                 // Caída al suelo con físicas reales: rebote de cartón, sin atravesar el suelo, queda tendida
                 var prevMode = Physics.simulationMode;
-                var prevGravity = Physics.gravity;
                 Physics.simulationMode = SimulationMode.Script;
-                Physics.gravity = new Vector3(0f, -PhysicsWorld.Gravity, 0f);
                 var floor = new GameObject("TestFloor");
                 floor.transform.position = new Vector3(0f, -1f, 0f);
                 floor.AddComponent<BoxCollider>().size = new Vector3(100f, 2f, 100f);
@@ -535,7 +533,7 @@ namespace CardboardPets.EditorTools
                     bool impacted = false, wasFalling = false; float tt = 0f;
                     for (int i = 0; i < 500 && a2.CurrentMode == CreatureActor.Mode.FloorFall; i++)
                     {
-                        Physics.Simulate(0.01f); Physics.Simulate(0.01f);      // pasos de 0.01 s, como en el juego
+                        a2.ApplyGravity(); Physics.Simulate(0.02f);            // un paso de física, como en el juego
                         a2.Tick(0.02f); tt += 0.02f;
                         float low = a2.LowestPointY;
                         minLow = Mathf.Min(minLow, low);
@@ -577,7 +575,6 @@ namespace CardboardPets.EditorTools
                 finally
                 {
                     Physics.simulationMode = prevMode;
-                    Physics.gravity = prevGravity;
                     Object.DestroyImmediate(floor);
                 }
                 Object.DestroyImmediate(plain);

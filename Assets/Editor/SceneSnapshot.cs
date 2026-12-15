@@ -118,7 +118,7 @@ namespace CardboardPets.EditorTools
                     for (int i = 0; i < 30; i++) a.Tick(0.02f);
                     var prev = Physics.simulationMode; Physics.simulationMode = SimulationMode.Script;
                     a.FallToFloor(new Rect(-18f, -17f, 36f, 34f));
-                    for (int i = 0; i < 400 && a.CurrentMode == CreatureActor.Mode.FloorFall; i++) { Physics.Simulate(0.02f); a.Tick(0.02f); }
+                    for (int i = 0; i < 400 && a.CurrentMode == CreatureActor.Mode.FloorFall; i++) { a.ApplyGravity(); Physics.Simulate(0.02f); a.Tick(0.02f); }
                     Physics.simulationMode = prev;
                     SetField(c, "camYaw", 0f); SetField(c, "camPitch", 40f); SetField(c, "camDist", 10f);
                     SetField(c, "camTarget", new Vector3(9f, 0.5f, 1f));
@@ -135,7 +135,7 @@ namespace CardboardPets.EditorTools
                     a.Grab(1.4f);
                     var prev = Physics.simulationMode; Physics.simulationMode = SimulationMode.Script;
                     a.FallToFloor(new Rect(-18f, -17f, 36f, 34f));
-                    for (int i = 0; i < 400 && a.CurrentMode == CreatureActor.Mode.FloorFall; i++) { Physics.Simulate(0.02f); a.Tick(0.02f); }
+                    for (int i = 0; i < 400 && a.CurrentMode == CreatureActor.Mode.FloorFall; i++) { a.ApplyGravity(); Physics.Simulate(0.02f); a.Tick(0.02f); }
                     Physics.simulationMode = prev;
                     for (int i = 0; i < 60; i++) a.Tick(0.02f);
                     a.AppearOnTable(new Vector2(0f, 0f));

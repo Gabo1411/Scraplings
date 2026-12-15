@@ -66,9 +66,7 @@ namespace CardboardPets.Table
             bin = new TrashBin();
             bin.ExcludeFromSceneLights(cam);                       // la luz de la sala no toca al cesto (y al revés)
 
-            // Físicas: gravedad a la escala del juego y colliders de suelo, paredes y mesa.
-            Physics.gravity = new Vector3(0f, -PhysicsWorld.Gravity, 0f);
-            Time.fixedDeltaTime = 0.01f;                          // pasos finos: las láminas son muy delgadas
+            // Físicas: colliders de suelo, paredes y mesa (la gravedad la aplica cada criatura; ver CreatureActor.ApplyGravity).
             PhysicsWorld.Build(transform, tableSize, tableHeight, SurfaceY);
 
             cursor = new GameCursor();
@@ -240,8 +238,6 @@ namespace CardboardPets.Table
             if (cursor != null) cursor.Destroy();
             if (bin != null) bin.Destroy();
             Cursor.visible = true;
-            Physics.gravity = new Vector3(0f, -9.81f, 0f);
-            Time.fixedDeltaTime = 0.02f;
         }
 
         // ITableContext

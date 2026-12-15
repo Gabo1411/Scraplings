@@ -341,6 +341,7 @@ namespace CardboardPets.Table
 
             rb = gameObject.AddComponent<Rigidbody>();
             rb.mass = 0.3f;
+            rb.useGravity = false;                          // gravedad propia (ver ApplyGravity): no se toca la configuración global del proyecto
             rb.linearDamping = 0.25f;                       // algo de aire: una lámina no cae como un plomo
             rb.angularDamping = 0.35f;
             rb.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;   // es muy fina: no debe atravesar el suelo
@@ -355,6 +356,17 @@ namespace CardboardPets.Table
             restTimer = 0f;
             lieTimer = 0f;
         }
+
+        /// <summary>
+        /// Gravedad a la escala del juego (PhysicsWorld.Gravity), aplicada solo a este cuerpo. Se llama desde FixedUpdate.
+        /// Así no se cambia Physics.gravity, que en el editor se guardaría en los ajustes del proyecto.
+        /// </summary>
+        public void ApplyGravity()
+        {
+            if (rb != null && !rb.isKinematic) rb.AddForce(Vector3.down * PhysicsWorld.Gravity, ForceMode.Acceleration);
+        }
+
+        void FixedUpdate() { ApplyGravity(); }
 
         void TickFloorFall(float dt)
         {
