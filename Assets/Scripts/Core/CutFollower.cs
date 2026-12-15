@@ -30,6 +30,8 @@ namespace CardboardPets.Core
         public int Direction { get; private set; }            // 0 = sin decidir, +1 = como se dibujó, -1 = al revés
         public float Param { get; private set; }              // longitud de arco ya cortada, en el sentido elegido
         public Vector2 Blade { get; private set; }
+        Vector2 smoothRaw;                                    // el mouse suavizado (la parte "a pulso" de la hoja)
+        public Vector2 SmoothRaw => smoothRaw;
         public float Length => forward.Length;
         public Vector2 Start => forwardPts[0];
 
@@ -48,7 +50,10 @@ namespace CardboardPets.Core
         public Vector2 Anchor => active != null ? active.PointAt(Param) : Start;
 
         /// <summary>El corte arrancó con el mouse en "mouse".</summary>
-        public void Begin(Vector2 mouse) { Blade = mouse; }
+        public void Begin(Vector2 mouse) { Blade = mouse; smoothRaw = mouse; }
+
+        /// <summary>Punto del contorno (en el sentido elegido) a esa longitud de arco.</summary>
+        public Vector2 PointOnPath(float s) => active != null ? active.PointAt(s) : Start;
 
         /// <summary>Un paso de la hoja: raw = posición del mouse en el mundo.</summary>
         public void Step(Vector2 raw, float assist, float dt, float sharpness)
@@ -79,9 +84,10 @@ namespace CardboardPets.Core
                 pinned = active.PointAt(Param);
             }
 
-            Vector2 target = Vector2.Lerp(raw, pinned, assist);
+            // La parte "a pulso" se suaviza; la parte asistida va directo sobre la línea (sin retraso, así no corta esquinas).
             float k = dt <= 0f ? 1f : 1f - Mathf.Exp(-sharpness * dt);
-            Blade = Vector2.Lerp(Blade, target, k);
+            smoothRaw = Vector2.Lerp(smoothRaw, raw, k);
+            Blade = Vector2.Lerp(smoothRaw, pinned, assist);
         }
 
         /// <summary>¿Se recorrió todo el contorno y la hoja volvió al inicio?</summary>

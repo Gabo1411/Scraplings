@@ -375,6 +375,31 @@ namespace CardboardPets.EditorTools
                       bad == 0, bad == 0 ? $"({cutShapes.Count} formas)" : $"({bad} fallos; primero: {firstBad})");
                 foreach (var line in allBad) sb.AppendLine("      · " + line);
 
+                // Con asistencia 100% la hoja va exactamente sobre la línea, aunque el mouse se desvíe, tiemble o corte esquinas.
+                {
+                    float worst = 0f;
+                    foreach (var (name, pts) in cutShapes)
+                    {
+                        var pathT = new ContourPath(pts);
+                        var fo = new CutFollower(pts);
+                        var rn = new System.Random(3);
+                        fo.Begin(pts[0]);
+                        float sm = 0f;
+                        for (int i = 0; i < 2000 && fo.Remaining > 0.2f; i++)
+                        {
+                            sm = Mathf.Min(pathT.Length, sm + 25f / 60f);
+                            Vector2 m = pathT.PointAt(sm) + new Vector2((float)(rn.NextDouble() - 0.5), (float)(rn.NextDouble() - 0.5)) * 0.5f;
+                            fo.Step(m, 1f, 1f / 60f, 25f);
+                            if (fo.Direction != 0)
+                            {
+                                PolygonUtils.ClosestPointOnClosed(pts, fo.Blade, out float dd);
+                                worst = Mathf.Max(worst, dd);
+                            }
+                        }
+                    }
+                    Check("corte: con asistencia 100% la hoja queda sobre la línea", worst < 0.02f, $"(desvío máx {worst:0.000})");
+                }
+
                 // Si el mouse se aleja mucho de la línea, la hoja no corre por su cuenta.
                 var square2 = new List<Vector2>();
                 for (float x = -3f; x <= 3f; x += 0.06f) square2.Add(new Vector2(x, -3f));

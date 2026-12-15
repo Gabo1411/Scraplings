@@ -27,7 +27,7 @@ namespace CardboardPets.Workshop
         public Vector2 presetOffset = new Vector2(1.2f, 0f); // desplazadas para no quedar bajo el panel
 
         [Header("Corte")]
-        [Range(0f, 1f)] public float assist = 0.65f;     // cuánto "imanta" la tijera a la línea
+        [Range(0f, 1f)] public float assist = 1f;        // cuánto "imanta" la tijera a la línea
         public float startRadius = 0.7f;                  // radio para empezar/continuar un corte
         public float closeRadius = 0.5f;                  // radio para cerrar el corte
         public float trailSpacing = 0.04f;
@@ -299,7 +299,7 @@ namespace CardboardPets.Workshop
             follower = new CutFollower(contour);
             contourLength = follower.Length;
             RefreshStrokeLine(true);
-            trail.Clear();
+            ClearTrail();
             trailLine.positionCount = 0;
             cutDistance = 0f;
             cutting = false;
@@ -312,7 +312,8 @@ namespace CardboardPets.Workshop
         void UpdateCut()
         {
             Vector2 raw = ClampToSheet(MouseWorld());
-            Vector2 anchor = follower.Anchor;                           // desde aquí se empieza o se sigue
+            // Desde aquí se empieza o se sigue: el último punto del corte (si ya se cortó algo) o el inicio de la línea.
+            Vector2 anchor = trail.Count > 1 ? trail[trail.Count - 1] : follower.Anchor;
 
             if (Input.GetMouseButtonDown(0) && !PointerOverPanel())
             {
@@ -347,13 +348,22 @@ namespace CardboardPets.Workshop
                 bladeMoved = delta.magnitude;
                 if (delta.sqrMagnitude > 1e-8f) bladeDir = Vector2.Lerp(bladeDir, delta.normalized, 0.4f).normalized;
 
-                if (Vector2.Distance(trail[trail.Count - 1], bladePos) >= trailSpacing)
+                if (follower.Direction != 0)
                 {
-                    cutDistance += Vector2.Distance(trail[trail.Count - 1], bladePos);
-                    trail.Add(bladePos);
-                    trailLine.positionCount = trail.Count;
-                    trailLine.SetPosition(trail.Count - 1, new Vector3(bladePos.x, bladePos.y, -0.35f));
-
+                    // Si la hoja avanzó de golpe (mouse rápido), se rellenan los puntos intermedios sobre la línea:
+                    // así el corte no atraviesa las esquinas en línea recta.
+                    // Cada punto mezcla la parte "a pulso" (el mouse, interpolado) con la parte asistida (la línea), según la asistencia.
+                    float s0 = trailParam, sNow = follower.Param;
+                    Vector2 rawNow = follower.SmoothRaw;
+                    while (trailParam + trailSpacing < sNow)
+                    {
+                        trailParam += trailSpacing;
+                        float t = Mathf.InverseLerp(s0, sNow, trailParam);
+                        Vector2 rawPart = Vector2.Lerp(trailRaw, rawNow, t);
+                        AddTrailPoint(Vector2.Lerp(rawPart, follower.PointOnPath(trailParam), assist));
+                    }
+                    trailRaw = rawNow;
+                    if (Vector2.Distance(trail[trail.Count - 1], bladePos) >= trailSpacing) AddTrailPoint(bladePos);
                     if (ReachedEnd()) { cutting = false; FinishCut(trail); }
                 }
             }
@@ -416,10 +426,23 @@ namespace CardboardPets.Workshop
         void AutoCut()
         {
             if (state != State.Cut) return;
-            trail.Clear();
+            ClearTrail();
             trail.AddRange(contour);
             trailLine.positionCount = 0;
             FinishCut(contour);
+        }
+
+        float trailParam;                                 // hasta dónde del contorno ya hay puntos en el rastro
+        Vector2 trailRaw;                                 // el mouse suavizado en el último punto del rastro
+
+        void ClearTrail() { trail.Clear(); trailParam = 0f; trailRaw = contour != null && contour.Count > 0 ? contour[0] : Vector2.zero; }
+
+        void AddTrailPoint(Vector2 p)
+        {
+            cutDistance += Vector2.Distance(trail[trail.Count - 1], p);
+            trail.Add(p);
+            trailLine.positionCount = trail.Count;
+            trailLine.SetPosition(trail.Count - 1, new Vector3(p.x, p.y, -0.35f));
         }
 
         void FinishCut(IList<Vector2> raw)
@@ -427,7 +450,7 @@ namespace CardboardPets.Workshop
             if (!PolygonUtils.TryClean(raw, cleanEpsilon, minArea, out List<Vector2> poly, out string error))
             {
                 message = "Corte inválido: " + error + " Probá de nuevo.";
-                trail.Clear();
+                ClearTrail();
                 trailLine.positionCount = 0;
                 cutDistance = 0f;
                 follower = new CutFollower(contour);
@@ -481,7 +504,7 @@ namespace CardboardPets.Workshop
         {
             DestroyPiece();
             stroke.Clear();
-            trail.Clear();
+            ClearTrail();
             contour = null;
             cutPolygon = null;
             drawing = cutting = false;
@@ -518,6 +541,13 @@ namespace CardboardPets.Workshop
             panelRect = new Rect(10, 10, 320, 450);
 
             UiTheme.BeginPanel(ref panelRect, accessoryMode ? "Accesorios · Recorta una pieza" : "Taller · Dibujo y recorte");
+
+            // Atajo a la Mesa de juegos (en modo accesorio ya está el botón "Volver").
+            if (!accessoryMode)
+            {
+                if (GUILayout.Button("Ir a la Mesa  ▶", GUILayout.Height(28))) SceneManager.LoadScene(SceneNames.Mesa);
+                GUILayout.Space(6);
+            }
 
             string what = accessoryMode ? "el accesorio" : "tu criatura";
             switch (state)

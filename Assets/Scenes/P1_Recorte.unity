@@ -150,7 +150,7 @@ MonoBehaviour:
   m_EditorClassIdentifier: Assembly-CSharp::CardboardPets.Workshop.WorkshopController
   sheetSize: {x: 15, y: 9}
   strokeSpacing: 0.06
-  assist: 0.65
+  assist: 1
   startRadius: 0.7
   closeRadius: 0.5
   trailSpacing: 0.04
