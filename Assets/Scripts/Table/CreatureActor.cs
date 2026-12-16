@@ -105,7 +105,7 @@ namespace CardboardPets.Table
             vgo.transform.SetParent(transform, false);
             visual = vgo.transform;
             vgo.AddComponent<MeshFilter>().sharedMesh = mesh;
-            frontMat = data.Face != null ? CardboardTextures.LitMaterial(data.Face, 0.12f) : plain;
+            frontMat = data.Face != null ? CardboardTextures.PaintedMaterial(data.Face) : plain;
             vgo.AddComponent<MeshRenderer>().sharedMaterials = new[] { frontMat, edge, plain };
 
             Rect b = PolygonUtils.Bounds(poly);

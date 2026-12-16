@@ -192,7 +192,7 @@ namespace CardboardPets.Painting
             Color32[] existing = index == 0 && ActiveWork.PaintLayer != null && ActiveWork.PaintSize == canvasSize
                 ? ActiveWork.PaintLayer : null;
             canvas = new PaintCanvas(canvasSize, basePixels, existing);
-            if (paintMat == null) paintMat = CardboardTextures.LitMaterial(canvas.Texture, 0.12f);
+            if (paintMat == null) paintMat = CardboardTextures.PaintedMaterial(canvas.Texture);
             else paintMat.mainTexture = canvas.Texture;
 
             creature.GetComponent<MeshRenderer>().sharedMaterials = new[] { paintMat, edgeMat, plainMat };
@@ -241,12 +241,10 @@ namespace CardboardPets.Painting
 
         // ------------------------------------------------------------------ Entrada
 
-        float GuiScale() => Mathf.Max(1f, Screen.height / 720f);
-
         bool PointerOverPanel()
         {
-            Vector2 gui = new Vector2(Input.mousePosition.x, Screen.height - Input.mousePosition.y) / GuiScale();
-            return panelRect.Contains(gui);
+            Vector2 gui = new Vector2(Input.mousePosition.x, Screen.height - Input.mousePosition.y) / UiKit.GuiScale;
+            return panelRect.Contains(gui) || UiKit.PointerBlocked(Input.mousePosition);
         }
 
         /// <summary>Proyecta el mouse sobre el plano de la cara frontal (z = -grosor/2).</summary>
@@ -419,14 +417,26 @@ namespace CardboardPets.Painting
 
         // ------------------------------------------------------------------ UI
 
+        // ------------------------------------------------------------------ Interfaz
+
+        string hexText = "";
+        Texture2D brushPreview;
+        int brushPreviewKey;
+
         void OnGUI()
         {
-            if (canvas == null) return;
-            UiTheme.Begin();
-            float s = GuiScale();
+            float s = UiKit.GuiScale;
             GUI.matrix = Matrix4x4.Scale(new Vector3(s, s, 1f));
-            if (previewing) { DrawPreviewUI(s); return; }
-            panelRect = new Rect(10, 10, 330, Mathf.Min(690f, Screen.height / s - 20f));
+            UiKit.BeginUi();
+            Vector2 gs = UiKit.ScreenGui;
+            if (previewing) { DrawPreviewUI(s); UiKit.ScaleButtons(gs.x); UiKit.EndUi(); return; }
+
+            if (!string.IsNullOrEmpty(status) && Event.current.type == EventType.Layout) { UiKit.Toast(status, 3.5f); status = ""; }
+
+            bool onAccessories = tab == Tab.Accessories && accessories != null;
+            if (onAccessories) accessories.SetHint(); else SetPaintHint();          // primero la general: lo que se señale después la reemplaza
+            float panelH = onAccessories ? 236f : Mathf.Min(660f, gs.y - 62f);
+            panelRect = new Rect(10, 52, 330, panelH);
 
             UiTheme.BeginPanel(ref panelRect, ActiveWork.IsAccessory ? "Accesorios · Pintura" : "Personalizar a tu criatura", 10f, 34f, 42f);
             panelScroll = GUILayout.BeginScrollView(panelScroll);
@@ -440,17 +450,84 @@ namespace CardboardPets.Painting
                 GUILayout.Space(4);
             }
 
-            if (tab == Tab.Accessories && accessories != null) { accessories.PanelRect = panelRect; accessories.GuiScale = s; accessories.DrawPanel(); }
-            else
+            if (onAccessories) { accessories.PanelRect = panelRect; accessories.GuiScale = s; accessories.DrawPanel(); }
+            else DrawPaintPanel();
+
+            GUILayout.Space(8);
+            DrawFooter();
+            GUILayout.EndScrollView();
+            GUILayout.EndArea();
+
+            // Indicador de pasos (o la etiqueta del modo), tamaño de la interfaz y deshacer / rehacer arriba a la derecha.
+            DrawTopBar(gs, onAccessories);
+            UiKit.ScaleButtons(gs.x);
+            int ur = UiKit.UndoRedoButtons(gs.x,
+                onAccessories ? accessories.CanUndo : canvas.CanUndo,
+                onAccessories ? accessories.CanRedo : canvas.CanRedo);
+            if (ur == 0) { if (onAccessories) accessories.Undo(); else canvas.Undo(); }
+            else if (ur == 1) { if (onAccessories) accessories.Redo(); else canvas.Redo(); }
+
+            if (onAccessories)
             {
+                accessories.DrawBottomTray(gs.x, gs.y);
+                accessories.DrawFloatingBar(gs.x, gs.y);
+                accessories.DrawOverlay();                            // miniatura que se arrastra desde la bandeja
+            }
+            UiKit.EndUi();
+        }
+
+        void DrawTopBar(Vector2 gs, bool onAccessories)
+        {
+            if (ActiveWork.IsAccessory)
+            {
+                UiKit.ModeBanner(gs.x, AccessoryDraft.Editing != null ? "Repintando un accesorio" : "Haciendo un accesorio");
+                return;
+            }
+            if (EditSession.Active)
+            {
+                UiKit.ModeBanner(gs.x, "Editando a «" + EditSession.Editing.Name + "»");
+                return;
+            }
+            int step = UiKit.Stepper(gs.x, UiKit.StepPaint);
+            if (step < 0) return;
+            SaveToStore();
+            if (accessories != null) accessories.SyncAll();
+            SceneManager.LoadScene(UiKit.SceneForStep(step));
+        }
+
+        void SetPaintHint()
+        {
+            switch (tool)
+            {
+                case Tool.Eraser:
+                    UiKit.Hint("<b>Clic</b> borrar pintura · <b>[ ]</b> tamaño · <b>Clic der</b> orbitar · <b>Clic central</b> mover · <b>Rueda</b> zoom");
+                    break;
+                case Tool.Picker:
+                    UiKit.Hint("<b>Clic</b> sobre la pintura para copiar su color");
+                    break;
+                default:
+                    UiKit.Hint("<b>Clic</b> pintar · <b>Ctrl+clic</b> copiar color · <b>Clic der</b> orbitar · <b>Clic central</b> mover · <b>Rueda</b> zoom · <b>F</b> vista");
+                    break;
+            }
+        }
+
+        /// <summary>Herramientas con icono, color (rueda, últimos colores, hex), pincel y siluetas de prueba.</summary>
+        void DrawPaintPanel()
+        {
             GUILayout.BeginHorizontal();
-            if (GUILayout.Toggle(tool == Tool.Brush, "Pincel (B)", GUI.skin.button)) tool = Tool.Brush;
-            if (GUILayout.Toggle(tool == Tool.Eraser, "Borrador (E)", GUI.skin.button)) tool = Tool.Eraser;
-            if (GUILayout.Toggle(tool == Tool.Picker, "Gotero (I)", GUI.skin.button)) tool = Tool.Picker;
+            if (UiKit.IconButtonLayout(UiIcon.Brush, tool == Tool.Brush, "Pincel", "B", 44f)) tool = Tool.Brush;
+            if (UiKit.IconButtonLayout(UiIcon.Eraser, tool == Tool.Eraser, "Borrador", "E", 44f)) tool = Tool.Eraser;
+            if (UiKit.IconButtonLayout(UiIcon.Picker, tool == Tool.Picker, "Gotero: copia un color de la pintura (o Ctrl + clic)", "I", 44f)) tool = Tool.Picker;
+            if (UiKit.IconButtonLayout(UiIcon.Fill, false, "Rellenar toda la pieza con el color actual", null, 44f))
+            {
+                canvas.FillAll(Color, opacity, false);
+                ColorHistory.Add(Color);
+            }
+            if (UiKit.IconButtonLayout(UiIcon.Trash, false, "Borrar toda la pintura", null, 44f))
+                UiKit.Confirm("Borrar toda la pintura", "Se quita toda la pintura de esta pieza (puedes deshacerlo con Ctrl+Z).", "Borrar", () => { canvas.FillAll(Color, 1f, true); UiKit.Toast("Pintura borrada"); });
             GUILayout.EndHorizontal();
 
-            GUILayout.Space(4);
-            GUILayout.Label("Color");
+            GUILayout.Space(2);
             // Rueda de color con los últimos colores usados al lado.
             GUILayout.BeginHorizontal();
             if (wheel.OnGUI(170f)) tool = Tool.Brush;
@@ -461,56 +538,92 @@ namespace CardboardPets.Painting
             GUILayout.EndVertical();
             GUILayout.EndHorizontal();
 
+            // Color actual y su código hexadecimal (se puede escribir).
+            GUILayout.BeginHorizontal();
             var p2 = GUI.backgroundColor;
             GUI.backgroundColor = Color;
-            GUILayout.Button("Color actual", UiTheme.Swatch, GUILayout.Height(22));
+            GUILayout.Button(GUIContent.none, UiTheme.Swatch, GUILayout.Height(26), GUILayout.Width(60));
             GUI.backgroundColor = p2;
+            GUI.SetNextControlName("hexField");
+            bool editing = GUI.GetNameOfFocusedControl() == "hexField";
+            if (!editing) hexText = "#" + ColorUtility.ToHtmlStringRGB(Color);
+            string typed = GUILayout.TextField(hexText, 7, GUILayout.Height(26));
+            if (typed != hexText)
+            {
+                hexText = typed;
+                string t = typed.TrimStart('#');
+                if (t.Length == 6 && ColorUtility.TryParseHtmlString("#" + t, out Color parsed)) { wheel.SetColor(parsed); tool = Tool.Brush; }
+            }
+            GUILayout.EndHorizontal();
 
             GUILayout.Space(4);
-            radiusWorld = Slider("Tamaño ([ ])", radiusWorld, 0.02f, 0.6f, $"{radiusWorld * 100f:0}");
+            GUILayout.BeginHorizontal();
+            GUILayout.BeginVertical();
+            radiusWorld = Slider("Tamaño", radiusWorld, 0.02f, 0.6f, $"{radiusWorld * 100f:0}");
             opacity = Slider("Opacidad", opacity, 0.05f, 1f, $"{opacity * 100f:0}%");
             hardness = Slider("Dureza", hardness, 0f, 1f, $"{hardness * 100f:0}%");
-
-            GUILayout.Space(4);
-            GUILayout.BeginHorizontal();
-            GUI.enabled = canvas.CanUndo;
-            if (GUILayout.Button("Deshacer (Ctrl+Z)")) canvas.Undo();
-            GUI.enabled = canvas.CanRedo;
-            if (GUILayout.Button("Rehacer (Ctrl+Y)")) canvas.Redo();
-            GUI.enabled = true;
-            GUILayout.EndHorizontal();
-            GUILayout.BeginHorizontal();
-            if (GUILayout.Button("Rellenar todo")) { canvas.FillAll(Color, opacity, false); ColorHistory.Add(Color); }
-            if (GUILayout.Button("Borrar todo")) canvas.FillAll(Color, 1f, true);
+            GUILayout.EndVertical();
+            DrawBrushPreview();
             GUILayout.EndHorizontal();
 
             if (!ActiveWork.HasShape || sampleIndex != 0)
             {
                 GUILayout.Space(4);
-                GUILayout.Label("Silueta de prueba (no hay recorte del taller):");
+                GUILayout.Label("Silueta de prueba", UiTheme.Heading);
                 int pick = GUILayout.SelectionGrid(-1, PresetNames, 3);
                 if (pick >= 0) LoadShape(pick + 1);
             }
+        }
 
-            GUILayout.Space(4);
-            GUILayout.Label("Click izq: pintar · Ctrl + click (o Gotero): copiar un color · Click der + arrastrar: orbitar · Click central (o Mayús + click der) + arrastrar: mover la criatura · Rueda: zoom · F: vista inicial");
-            if (!string.IsNullOrEmpty(status)) GUILayout.Label(status);
-            if (!string.IsNullOrEmpty(lastExport)) GUILayout.Label("Exportado: " + lastExport);
-
-            GUILayout.Space(6);
-            if (GUILayout.Button("Exportar textura PNG")) Export();
+        /// <summary>Cuadro con cómo se verá el pincel (tamaño, dureza, opacidad y color).</summary>
+        void DrawBrushPreview()
+        {
+            const int N = 56;
+            Rect r = GUILayoutUtility.GetRect(N, N, GUILayout.Width(N), GUILayout.Height(N));
+            r.y += 4f;
+            Color c = Color;
+            int key = Mathf.RoundToInt(radiusWorld * 1000f) * 7919 + Mathf.RoundToInt(hardness * 100f) * 131 + Mathf.RoundToInt(opacity * 100f) * 17
+                      + (int)(c.r * 255f) * 3 + (int)(c.g * 255f) * 5 + (int)(c.b * 255f) * 11;
+            if (brushPreview == null || key != brushPreviewKey)
+            {
+                if (brushPreview == null)
+                    brushPreview = new Texture2D(N, N, TextureFormat.RGBA32, false) { hideFlags = HideFlags.HideAndDontSave, wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Bilinear };
+                brushPreviewKey = key;
+                var px = new Color32[N * N];
+                float radius = Mathf.Lerp(3f, N * 0.5f - 2f, Mathf.InverseLerp(0.02f, 0.6f, radiusWorld));
+                for (int y = 0; y < N; y++)
+                    for (int x = 0; x < N; x++)
+                    {
+                        float d = Mathf.Sqrt((x + 0.5f - N * 0.5f) * (x + 0.5f - N * 0.5f) + (y + 0.5f - N * 0.5f) * (y + 0.5f - N * 0.5f)) / radius;
+                        float f = d >= 1f ? 0f : d <= hardness ? 1f : Mathf.SmoothStep(0f, 1f, (1f - d) / Mathf.Max(1e-3f, 1f - hardness));
+                        float a = f * opacity * Mathf.Clamp01((1f - d) * radius);
+                        px[y * N + x] = new Color(c.r, c.g, c.b, a);
+                    }
+                brushPreview.SetPixels32(px);
+                brushPreview.Apply(false);
             }
+            if (Event.current.type == EventType.Repaint)
+            {
+                GUI.DrawTexture(r, UiTheme.Slot.normal.background, ScaleMode.StretchToFill, true);
+                var prev = GUI.color;
+                GUI.color = new Color(0.78f, 0.60f, 0.39f, 1f);                  // el cartón de debajo
+                GUI.DrawTexture(new Rect(r.x + 3f, r.y + 3f, r.width - 6f, r.height - 6f), Texture2D.whiteTexture);
+                GUI.color = prev;
+                GUI.DrawTexture(r, brushPreview, ScaleMode.ScaleToFit, true);
+            }
+            if (r.Contains(Event.current.mousePosition)) UiKit.Hint("Así queda el pincel: tamaño, dureza y opacidad");
+        }
 
-            GUILayout.Space(8);
+        void DrawFooter()
+        {
             if (ActiveWork.IsAccessory)
             {
                 // Fabricando un accesorio: se le pone nombre y se guarda en la bandeja.
-                GUILayout.Label(AccessoryDraft.Editing != null ? "Repintando un accesorio" : "Nombre del accesorio", UiTheme.Heading);
+                GUILayout.Label(AccessoryDraft.Editing != null ? "Nombre del accesorio" : "Nombre del accesorio", UiTheme.Heading);
                 // Empieza vacío; si se deja así, el accesorio se llama "Accesorio".
                 accessoryName = UiTheme.NameFieldLayout(accessoryName, "Ponle un nombre…", 20, "accessoryName");
                 if (AccessoryDraft.Editing != null)
                 {
-                    GUILayout.Label("Los cambios se ven en todas las criaturas que lo llevan.", UiTheme.Hint);
                     if (GUILayout.Button("Guardar cambios  ▶", GUILayout.Height(34))) SaveAccessory();
                     if (GUILayout.Button("◀  Cancelar y volver")) CancelAccessoryEdit();
                 }
@@ -519,23 +632,15 @@ namespace CardboardPets.Painting
                     if (GUILayout.Button("Guardar accesorio  ▶", GUILayout.Height(34))) SaveAccessory();
                     if (GUILayout.Button("◀  Volver")) { SaveToStore(); SceneManager.LoadScene(SceneNames.Extrusion); }
                 }
+                return;
             }
-            else
+            if (GUILayout.Button(EditSession.Active ? "Guardar cambios  ▶" : "Siguiente  ▶", GUILayout.Height(34))) StartPreview();
+            if (EditSession.Active)
             {
-                if (GUILayout.Button(EditSession.Active ? "Guardar cambios  ▶" : "Siguiente  ▶", GUILayout.Height(34))) StartPreview();
-                if (EditSession.Active)
-                {
-                    // Editando una criatura de la mesa: volver cancela los cambios.
-                    if (GUILayout.Button("◀  Cancelar y volver a la mesa")) CancelEdit();
-                }
-                else if (GUILayout.Button("◀  Volver")) { SaveToStore(); accessories.SyncAll(); SceneManager.LoadScene(SceneNames.Extrusion); }
+                // Editando una criatura de la mesa: volver cancela los cambios.
+                if (GUILayout.Button("◀  Cancelar y volver a la mesa")) CancelEdit();
             }
-
-            GUILayout.EndScrollView();
-            GUILayout.EndArea();
-
-            // Miniatura que se arrastra desde la bandeja (se dibuja fuera del panel para no recortarse).
-            if (accessories != null && tab == Tab.Accessories) accessories.DrawOverlay();
+            else if (GUILayout.Button("◀  Volver")) { SaveToStore(); accessories.SyncAll(); SceneManager.LoadScene(SceneNames.Extrusion); }
         }
 
         // ------------------------------------------------------------------ Vista previa / entrega a la mesa

@@ -192,11 +192,9 @@ namespace CardboardPets.Workshop
 
         bool PointerOverPanel()
         {
-            Vector2 gui = new Vector2(Input.mousePosition.x, Screen.height - Input.mousePosition.y) / GuiScale();
-            return panelRect.Contains(gui);
+            Vector2 gui = new Vector2(Input.mousePosition.x, Screen.height - Input.mousePosition.y) / UiKit.GuiScale;
+            return panelRect.Contains(gui) || UiKit.PointerBlocked(Input.mousePosition);
         }
-
-        float GuiScale() => Mathf.Max(1f, Screen.height / 720f);
 
         void Update()
         {
@@ -536,53 +534,51 @@ namespace CardboardPets.Workshop
 
         void OnGUI()
         {
-            float s = GuiScale();
+            float s = UiKit.GuiScale;
             GUI.matrix = Matrix4x4.Scale(new Vector3(s, s, 1f));
-            panelRect = new Rect(10, 10, 320, 450);
+            UiKit.BeginUi();
+            Vector2 gs = UiKit.ScreenGui;
 
+            // Los mensajes de la lógica salen como avisos breves.
+            if (!string.IsNullOrEmpty(message) && Event.current.type == EventType.Layout) { UiKit.Toast(message); message = ""; }
+
+            panelRect = new Rect(10, 52, 320, state == State.Draw ? 252 : 236);
             UiTheme.BeginPanel(ref panelRect, accessoryMode ? "Accesorios · Recorta una pieza" : "Taller · Dibujo y recorte");
 
-            // Atajo a la Mesa de juegos (en modo accesorio ya está el botón "Volver").
-            if (!accessoryMode)
-            {
-                if (GUILayout.Button("Ir a la Mesa  ▶", GUILayout.Height(28))) SceneManager.LoadScene(SceneNames.Mesa);
-                GUILayout.Space(6);
-            }
-
-            string what = accessoryMode ? "el accesorio" : "tu criatura";
             switch (state)
             {
                 case State.Draw:
-                    GUILayout.Label($"1) Dibujá el contorno de {what} con el mouse (mantené click)...");
-                    GUILayout.Label("...o elegí una forma predeterminada para recortar:");
+                    GUILayout.Label("Elige una forma para recortar", UiTheme.Heading);
                     int pick = GUILayout.SelectionGrid(-1, PresetNames, 3);
                     if (pick >= 0) UsePreset(pick + 1);
+                    UiKit.Hint(accessoryMode
+                        ? "<b>Mantén el clic</b> y dibuja el contorno del accesorio, o elige una forma del panel"
+                        : "<b>Mantén el clic</b> y dibuja el contorno de tu criatura, o elige una forma del panel");
                     break;
                 case State.Cut:
-                    GUILayout.Label("2) Hacé click cerca del inicio de la línea y arrastrá el cúter siguiendo el trazo hasta cerrar la forma.");
-                    GUILayout.Label($"Progreso: {Mathf.Clamp01(follower != null ? 1f - follower.Remaining / Mathf.Max(contourLength, 0.01f) : 0f) * 100f:0}%");
+                    GUILayout.Label("Recorte", UiTheme.Heading);
+                    float progress = Mathf.Clamp01(follower != null ? 1f - follower.Remaining / Mathf.Max(contourLength, 0.01f) : 0f);
+                    ProgressBar(progress);
+                    UiKit.Hint("<b>Clic</b> dentro del círculo amarillo y arrastra el cúter por la línea hasta cerrar la forma · puedes soltar y seguir desde donde quedaste");
                     break;
                 case State.Done:
-                    GUILayout.Label(accessoryMode ? "3) ¡Pieza lista!" : "3) ¡Recorte listo!");
-                    GUILayout.Label($"Puntos del polígono: {cutPolygon.Count}");
-                    GUILayout.Label($"Área: {Mathf.Abs(PolygonUtils.SignedArea(cutPolygon)):0.00} u²");
+                    GUILayout.Label(accessoryMode ? "¡Pieza lista!" : "¡Recorte listo!", UiTheme.Heading);
                     if (precision >= 0f) GUILayout.Label($"Precisión del corte: {precision:0}%");
+                    UiKit.Hint("Todo listo · sigue con <b>Siguiente</b>");
                     break;
             }
 
-            GUILayout.Space(6);
-            assist = UiTheme.LabeledSlider("Asistencia del cúter", assist, 0f, 1f, $"{assist * 100f:0}%", 130f);
-            GUILayout.Label("0% = a pulso · 100% = el cúter se pega a la línea", UiTheme.Hint);
-
-            if (!string.IsNullOrEmpty(message))
+            if (state != State.Done)
             {
-                GUILayout.Space(4);
-                GUILayout.Label("<color=#ffd27f>" + message + "</color>", RichLabel());
+                GUILayout.Space(6);
+                assist = UiTheme.LabeledSlider("Asistencia", assist, 0f, 1f, $"{assist * 100f:0}%", 110f);
+                var sliderRect = GUILayoutUtility.GetLastRect();
+                if (sliderRect.Contains(Event.current.mousePosition)) UiKit.Hint("<b>Asistencia:</b> 0% = a pulso · 100% = el cúter se pega a la línea");
             }
 
             GUILayout.FlexibleSpace();
-            if (state == State.Cut && GUILayout.Button("Corte automático (saltar el recorte a mano)")) AutoCut();
-            if (state != State.Draw && GUILayout.Button("Descartar cartón y empezar de nuevo")) Discard();
+            if (state == State.Cut && GUILayout.Button("Corte automático")) AutoCut();
+            if (state != State.Draw && GUILayout.Button("Empezar de nuevo")) AskDiscard();
 
             if (accessoryMode)
             {
@@ -592,6 +588,50 @@ namespace CardboardPets.Workshop
             else if (state == State.Done && GUILayout.Button("Siguiente  ▶", GUILayout.Height(34)))
                 SceneManager.LoadScene(SceneNames.Extrusion);
             GUILayout.EndArea();
+
+            if (accessoryMode) UiKit.ModeBanner(gs.x, "Haciendo un accesorio");
+            else
+            {
+                int step = UiKit.Stepper(gs.x, state == State.Draw ? UiKit.StepDraw : UiKit.StepCut);
+                if (step >= 0) GoStep(step);
+            }
+            UiKit.ScaleButtons(gs.x);
+            UiKit.EndUi();
+        }
+
+        /// <summary>Barra de progreso del corte.</summary>
+        void ProgressBar(float t)
+        {
+            Rect r = GUILayoutUtility.GetRect(10f, 16f, GUILayout.ExpandWidth(true), GUILayout.Height(16f));
+            if (Event.current.type == EventType.Repaint)
+            {
+                var prev = GUI.color;
+                GUI.color = new Color(0.07f, 0.05f, 0.04f, 1f);
+                GUI.DrawTexture(r, Texture2D.whiteTexture);
+                GUI.color = UiTheme.Orange;
+                GUI.DrawTexture(new Rect(r.x + 2f, r.y + 2f, (r.width - 4f) * t, r.height - 4f), Texture2D.whiteTexture);
+                GUI.color = prev;
+            }
+            GUI.Label(r, $"{t * 100f:0}%", UiTheme.Centered);
+        }
+
+        void AskDiscard()
+        {
+            if (state == State.Done)
+                UiKit.Confirm("Empezar de nuevo", "Se descarta este recorte y vuelves a dibujar desde un cartón limpio.", "Descartar", Discard);
+            else Discard();
+        }
+
+        /// <summary>Un clic en el indicador de pasos.</summary>
+        void GoStep(int step)
+        {
+            switch (step)
+            {
+                case UiKit.StepDraw: AskDiscard(); break;
+                case UiKit.StepExtrude: if (state == State.Done) SceneManager.LoadScene(SceneNames.Extrusion); break;
+                case UiKit.StepPaint: if (state == State.Done) SceneManager.LoadScene(SceneNames.Personalizar); break;
+                case UiKit.StepTable: SceneManager.LoadScene(SceneNames.Mesa); break;
+            }
         }
 
         GUIStyle richLabel;

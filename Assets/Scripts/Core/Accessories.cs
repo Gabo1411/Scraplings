@@ -279,7 +279,7 @@ namespace CardboardPets.Core
         {
             EnsureMaterials();
             if (d.Face == null) return plainFace;
-            if (d.FaceMaterial == null) d.FaceMaterial = CardboardTextures.LitMaterial(d.Face, 0.12f);
+            if (d.FaceMaterial == null) d.FaceMaterial = CardboardTextures.PaintedMaterial(d.Face);
             return d.FaceMaterial;
         }
 

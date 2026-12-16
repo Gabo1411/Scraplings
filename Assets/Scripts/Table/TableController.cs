@@ -287,7 +287,7 @@ namespace CardboardPets.Table
 
         // ------------------------------------------------------------------ Entrada
 
-        float GuiScale() => Mathf.Max(1f, Screen.height / 720f);
+        float GuiScale() => UiKit.GuiScale;
 
         Vector2 MouseGui()
         {
@@ -299,6 +299,7 @@ namespace CardboardPets.Table
         /// <summary>El panel de la izquierda (y el cesto, mientras no se sostiene nada) bloquean la cámara y el agarre.</summary>
         bool PointerOverPanel()
         {
+            if (UiKit.PointerBlocked(Input.mousePosition)) return true;           // indicador de pasos, ficha, diálogos...
             Vector2 gui = MouseGui();
             if (panelRect.Contains(gui)) return true;
             Vector2 size = GuiSize();
@@ -377,11 +378,12 @@ namespace CardboardPets.Table
                     Pan(-Input.GetAxis("Mouse X") * camDist * 0.05f, -Input.GetAxis("Mouse Y") * camDist * 0.05f);
             }
 
+            if (GUIUtility.keyboardControl != 0) { /* escribiendo en un campo de texto */ }
             float h = (Input.GetKey(KeyCode.D) || Input.GetKey(KeyCode.RightArrow) ? 1f : 0f)
                     - (Input.GetKey(KeyCode.A) || Input.GetKey(KeyCode.LeftArrow) ? 1f : 0f);
             float v = (Input.GetKey(KeyCode.W) || Input.GetKey(KeyCode.UpArrow) ? 1f : 0f)
                     - (Input.GetKey(KeyCode.S) || Input.GetKey(KeyCode.DownArrow) ? 1f : 0f);
-            if (h != 0f || v != 0f) Pan(h * 9f * dt, v * 9f * dt);
+            if ((h != 0f || v != 0f) && GUIUtility.keyboardControl == 0) Pan(h * 9f * dt, v * 9f * dt);     // no mover la cámara al escribir un nombre
         }
 
         void Pan(float right, float forward)
@@ -430,6 +432,39 @@ namespace CardboardPets.Table
             return Mathf.Max(minDistance, best);
         }
 
+        // ---- ficha de la criatura (clic corto): nombre, editar y borrar
+        CreatureActor selected;
+        string nameAtSelect;
+        float pressTime;
+        Vector2 pressMouse;
+
+        void Select(CreatureActor a)
+        {
+            if (selected == a) return;
+            Deselect();
+            selected = a;
+            nameAtSelect = a.Data.Name;
+        }
+
+        void Deselect()
+        {
+            if (selected == null) return;
+            var a = selected;
+            selected = null;
+            if (a.Data != null && string.IsNullOrWhiteSpace(a.Data.Name)) a.Data.Name = CreatureStore.DefaultName;
+            if (a.Data != null && a.Data.Name != nameAtSelect) SaveNow();
+        }
+
+        void TrashCreature(CreatureActor a)
+        {
+            if (a == null || !actors.Contains(a)) return;
+            if (selected == a) selected = null;
+            string name = a.Data.Name;
+            float depth = Vector3.Distance(cam.transform.position, a.transform.position);
+            a.Trash(() => BinWorldTarget(depth));
+            UiKit.Toast("«" + name + "» se fue al cesto");
+        }
+
         const float DoubleClickTime = 0.4f;
         CreatureActor lastClicked;
         float lastClickTime;
@@ -437,6 +472,7 @@ namespace CardboardPets.Table
         /// <summary>Lleva la criatura de vuelta a "Personalizar" para cambiar su pintura, sus accesorios o su nombre.</summary>
         void EditCreature(CreatureActor a)
         {
+            Deselect();
             SaveNow();
             EditSession.Begin(a.Data);
             SceneManager.LoadScene(SceneNames.Personalizar);
@@ -456,15 +492,22 @@ namespace CardboardPets.Table
                 if (under != null && !under.CanBeGrabbed) under = null;               // tendidas o cayendo: no se agarran
                 foreach (var a in actors) if (a != null) a.Hovered = a == under;
                 CursorOverCreature = under != null;
-                hoveredForHint = under;
+
+                if (Input.GetKeyDown(KeyCode.Escape)) Deselect();
+                // Un clic en el vacío cierra la ficha y suelta el foco de los campos de texto.
+                if (!overUi && under == null && Input.GetMouseButtonDown(0)) { Deselect(); GUIUtility.keyboardControl = 0; }
 
                 // Editar: doble click sobre la criatura, o la tecla E mientras se la señala.
-                if (under != null && Input.GetKeyDown(KeyCode.E)) { EditCreature(under); return; }
+                bool typing = GUIUtility.keyboardControl != 0;
+                if (!typing && Input.GetKeyDown(KeyCode.E) && (under != null || selected != null)) { EditCreature(under != null ? under : selected); return; }
                 if (under != null && Input.GetMouseButtonDown(0))
                 {
                     if (under == lastClicked && Time.unscaledTime - lastClickTime < DoubleClickTime) { EditCreature(under); return; }
                     lastClicked = under;
                     lastClickTime = Time.unscaledTime;
+                    pressTime = Time.unscaledTime;
+                    pressMouse = Input.mousePosition;
+                    Deselect();
                     held = under;
                     held.Hovered = false;
                     held.Grab(holdLift);
@@ -473,10 +516,9 @@ namespace CardboardPets.Table
             }
 
             CursorOverCreature = true;
-            hoveredForHint = null;
 
             // E con la criatura en la mano: la suelta donde está y la edita.
-            if (Input.GetKeyDown(KeyCode.E)) { var a = held; held = null; a.Drop(); EditCreature(a); return; }
+            if (Input.GetKeyDown(KeyCode.E) && GUIUtility.keyboardControl == 0) { var a = held; held = null; a.Drop(); EditCreature(a); return; }
 
             // ¿El cursor está sobre el cesto de la pantalla (abajo a la derecha)?
             bool overTrash = CursorOverBin();
@@ -498,6 +540,9 @@ namespace CardboardPets.Table
                 else if (topRect.Contains(at))
                 {
                     held.Drop();
+                    // Un clic corto sin mover el mouse no es arrastrar: abre la ficha de la criatura.
+                    bool wasClick = Time.unscaledTime - pressTime < 0.3f && Vector2.Distance(Input.mousePosition, pressMouse) < 8f;
+                    if (wasClick) Select(held);
                 }
                 else
                 {
@@ -526,9 +571,6 @@ namespace CardboardPets.Table
         // ------------------------------------------------------------------ UI
 
         /// <summary>Nombre flotante sobre la criatura señalada, con fundido suave.</summary>
-        GUIStyle editHint;
-        CreatureActor hoveredForHint;
-
         void DrawNameTags(float s)
         {
             if (Event.current.type != EventType.Repaint) return;
@@ -547,12 +589,6 @@ namespace CardboardPets.Table
                 float y = (Screen.height - sp.y) / s - size.y + (1f - t) * 10f;          // sube al aparecer
                 GUI.color = new Color(1f, 1f, 1f, t);
                 GUI.Label(new Rect(x - size.x * 0.5f, y, size.x, size.y), a.Data.Name, style);
-                // Pista bajo el nombre mientras se la señala (no si ya está en la mano).
-                if (a == hoveredForHint)
-                {
-                    if (editHint == null) editHint = new GUIStyle(UiTheme.Hint) { alignment = TextAnchor.UpperCenter, wordWrap = false };
-                    GUI.Label(new Rect(x - 70f, y + size.y - 2f, 140f, 20f), "E o doble clic: editar", editHint);
-                }
             }
             GUI.color = prev;
         }
@@ -561,38 +597,79 @@ namespace CardboardPets.Table
         {
             float s = GuiScale();
             GUI.matrix = Matrix4x4.Scale(new Vector3(s, s, 1f));
+            UiKit.BeginUi();
+            Vector2 gs = GuiSize();
             DrawNameTags(s);
-            panelRect = new Rect(10, 10, 320, 340);
 
-            UiTheme.BeginPanel(ref panelRect, "Sala de estar · La mesa");
+            // Si la criatura de la ficha ya no está (cayó, se borró...), se cierra.
+            if (selected != null && (selected.IsGone || !actors.Contains(selected) || !selected.CanBeGrabbed)) selected = null;
+
+            UiKit.Hint(held != null ? "Suéltala sobre la mesa · fuera de la mesa cae al suelo · arrástrala al cesto para borrarla"
+                     : selected != null ? "<b>Esc</b> cerrar la ficha · <b>E</b> editar · escribe arriba para cambiar el nombre"
+                     : "<b>Clic</b> agarrar y mover · <b>Doble clic</b> o <b>E</b> editar · <b>Clic der</b> rotar la vista · <b>Clic central</b> o <b>WASD</b> desplazar · <b>Rueda</b> zoom");
+
+            panelRect = new Rect(10, 52, 250, 232);
+            UiTheme.BeginPanel(ref panelRect, "Sala de estar");
 
             GUILayout.Label($"Criaturas en la mesa: {actors.Count}");
-            GUILayout.Label("Click izq sobre una criatura: agarrarla y moverla; soltar para dejarla caer. " +
-                            "Si la sueltas fuera de la mesa cae al suelo y reaparece tendida; si la arrastras al cesto de la esquina de la pantalla, se borra.");
-            GUILayout.Label("Doble click sobre una criatura (o E mientras la señalas): editarla — pintura, accesorios y nombre.");
-            GUILayout.Label("Click der + arrastrar: rotar · Click central o WASD: desplazar · Rueda: zoom");
-            if (!string.IsNullOrEmpty(status)) GUILayout.Label(status);
             GUILayout.Label(SaveSystem.HasSaved ? $"<color=#bfe3a8>Guardado automático · {SaveSystem.LastSaved:HH:mm:ss}</color>"
                                                  : "<color=#d8c7a8>Guardado automático activado</color>");
 
             GUILayout.FlexibleSpace();
+            // Hacer una criatura nueva en el taller (parte de un cartón limpio).
+            if (GUILayout.Button("+  Nueva criatura", GUILayout.Height(34))) { SaveNow(); ShapeStore.Clear(); SceneManager.LoadScene(SceneNames.Recorte); }
             if (GUILayout.Button("Agregar criatura de prueba")) AddTestCreature();
-            if (GUILayout.Button("Vaciar mesa")) ClearTable();
-            // Volver al taller para hacer una criatura nueva (parte de un cartón limpio).
-            if (GUILayout.Button("◀  Volver", GUILayout.Height(34)))
-            {
-                SaveNow();
-                ShapeStore.Clear();
-                SceneManager.LoadScene(SceneNames.Recorte);
-            }
+            if (GUILayout.Button("Vaciar mesa"))
+                UiKit.Confirm("Vaciar la mesa", "Se borran todas las criaturas de la mesa. No se puede deshacer.", "Vaciar", () => { ClearTable(); UiKit.Toast("Mesa vaciada"); });
             GUILayout.EndArea();
 
+            DrawCreatureCard(gs, s);
+
+            int step = UiKit.Stepper(gs.x, UiKit.StepTable);
+            if (step >= 0)
+            {
+                SaveNow();
+                if (step == UiKit.StepDraw) ShapeStore.Clear();
+                SceneManager.LoadScene(UiKit.SceneForStep(step));
+            }
+            UiKit.ScaleButtons(gs.x);
+
             // Cesto de basura en la esquina inferior derecha de la pantalla.
-            Vector2 gs = GuiSize();
             bin.Draw(gs.x, gs.y);
+
+            UiKit.EndUi();
 
             // El cursor se dibuja el último para quedar sobre todo.
             cursor.Draw(CursorOverCreature && held == null, held != null);
+        }
+
+        /// <summary>Ficha junto a la criatura elegida con un clic: su nombre (editable), Editar y Borrar.</summary>
+        void DrawCreatureCard(Vector2 gs, float s)
+        {
+            if (selected == null) return;
+            Vector3 sp = cam.WorldToScreenPoint(selected.NameAnchor);
+            if (sp.z <= 0f) return;
+            Vector2 anchor = new Vector2(sp.x / s, (Screen.height - sp.y) / s);
+
+            const float w = 244f, h = 112f;
+            var r = new Rect(Mathf.Clamp(anchor.x - w * 0.5f, 10f, Mathf.Max(10f, gs.x - w - 10f)),
+                             Mathf.Clamp(anchor.y - h - 20f, 50f, Mathf.Max(50f, gs.y - h - 70f)), w, h);
+            GUI.Box(r, GUIContent.none);
+            UiKit.AddBlock(r);
+
+            var nameRect = new Rect(r.x + 12f, r.y + 12f, w - 24f, 34f);
+            selected.Data.Name = UiTheme.NameField(nameRect, selected.Data.Name, "Ponle un nombre…", 20, "cardName");
+            if (nameRect.Contains(Event.current.mousePosition)) UiKit.Hint("Escribe para cambiar el nombre");
+
+            var edit = new Rect(r.x + 12f, r.y + 58f, (w - 30f) * 0.5f, 40f);
+            var del = new Rect(edit.xMax + 6f, edit.y, edit.width, 40f);
+            if (GUI.Button(edit, "Editar")) EditCreature(selected);
+            if (edit.Contains(Event.current.mousePosition)) UiKit.Hint("<b>Editar</b>: pintura, accesorios y nombre (o doble clic / <b>E</b>)");
+            if (GUI.Button(del, "Borrar"))
+            {
+                var target = selected;
+                UiKit.Confirm("Borrar a «" + target.Data.Name + "»", "Se va al cesto y no se puede recuperar.", "Borrar", () => TrashCreature(target));
+            }
         }
     }
 }

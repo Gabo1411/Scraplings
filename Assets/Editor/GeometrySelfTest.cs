@@ -642,6 +642,63 @@ namespace CardboardPets.EditorTools
                 Check("cámara de la mesa: bajo el techo se acerca en vez de atravesarlo", limited < 18f && limited > 10f, $"({limited:0.0})");
             }
 
+            // 8g) Interfaz común (UiKit)
+            {
+                float prevScale = UiKit.UserScale;
+                UiKit.UserScale = 1.3f;
+                bool okMid = Mathf.Abs(UiKit.UserScale - 1.3f) < 1e-4f;
+                UiKit.UserScale = 9f;
+                bool okMax = Mathf.Abs(UiKit.UserScale - UiKit.MaxScale) < 1e-4f;
+                UiKit.UserScale = 0.1f;
+                bool okMin = Mathf.Abs(UiKit.UserScale - UiKit.MinScale) < 1e-4f;
+                UiKit.UserScale = prevScale;
+                Check("interfaz: el tamaño elegido se limita entre el mínimo y el máximo", okMid && okMax && okMin, $"({okMid}, {okMax}, {okMin})");
+
+                UiKit.ClearToasts();
+                UiKit.Toast("uno"); UiKit.Toast("uno");
+                bool dedup = UiKit.ToastCount == 1;
+                UiKit.Toast("dos"); UiKit.Toast("tres"); UiKit.Toast("cuatro");
+                bool capped = UiKit.ToastCount == 3;
+                UiKit.Toast("  ");
+                Check("interfaz: los avisos no se repiten y hay como máximo tres a la vez", dedup && capped && UiKit.ToastCount == 3);
+                UiKit.ClearToasts();
+
+                ShapeStore.Clear();
+                var sq = new List<Vector2> { new(-1, 0), new(1, 0), new(1, 2), new(-1, 2) };
+                bool noShape = UiKit.StepEnabled(UiKit.StepTable, UiKit.StepDraw) && UiKit.StepEnabled(UiKit.StepDraw, UiKit.StepTable)
+                               && !UiKit.StepEnabled(UiKit.StepExtrude, UiKit.StepDraw) && !UiKit.StepEnabled(UiKit.StepPaint, UiKit.StepTable);
+                ShapeStore.Set(sq);
+                bool withShape = UiKit.StepEnabled(UiKit.StepExtrude, UiKit.StepCut) && UiKit.StepEnabled(UiKit.StepPaint, UiKit.StepTable)
+                                 && !UiKit.StepEnabled(UiKit.StepPaint, UiKit.StepPaint);
+                ShapeStore.Clear();
+                Check("interfaz: los pasos sin pieza recortada no se pueden elegir, ni el paso actual", noShape && withShape, $"({noShape}, {withShape})");
+                Check("interfaz: cada paso lleva a su escena",
+                      UiKit.SceneForStep(UiKit.StepDraw) == SceneNames.Recorte && UiKit.SceneForStep(UiKit.StepCut) == SceneNames.Recorte &&
+                      UiKit.SceneForStep(UiKit.StepExtrude) == SceneNames.Extrusion && UiKit.SceneForStep(UiKit.StepPaint) == SceneNames.Personalizar &&
+                      UiKit.SceneForStep(UiKit.StepTable) == SceneNames.Mesa);
+
+                int confirmed = 0;
+                Check("interfaz: sin diálogo abierto no se bloquea nada", !UiKit.ModalOpen);
+                UiKit.Confirm("Titulo", "Mensaje", "Si", () => confirmed++);
+                bool open = UiKit.ModalOpen && UiKit.PointerBlocked(Vector2.zero);
+                UiKit.CancelModal();
+                Check("interfaz: el diálogo de confirmación bloquea el mouse y se puede cancelar sin ejecutar nada", open && !UiKit.ModalOpen && confirmed == 0);
+
+                int badIcons = 0; string worstIcon = "";
+                foreach (UiIcon ic in System.Enum.GetValues(typeof(UiIcon)))
+                {
+                    var px = UiKit.Icon(ic).GetPixels32();
+                    int on = 0;
+                    foreach (var q in px) if (q.a > 128) on++;
+                    float frac = on / (float)px.Length;
+                    if (frac < 0.04f || frac > 0.75f) { badIcons++; worstIcon += $" {ic}={frac:0.00}"; }
+                }
+                Check("interfaz: todos los iconos se dibujan (ni vacíos ni llenos)", badIcons == 0, worstIcon == "" ? "" : "(" + worstIcon + ")");
+
+                // Recorte de zonas: el clic derecho de la bandeja no debe abrir otra cosa; el hexadecimal se interpreta
+                Check("interfaz: el color hexadecimal escrito se interpreta", ColorUtility.TryParseHtmlString("#E02E29", out var hexColor) && Mathf.Abs(hexColor.r - 0.878f) < 0.01f);
+            }
+
             // 9) Guardado local y tacho de basura
             {
                 string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "cardboardpets_test_" + System.Guid.NewGuid().ToString("N"));

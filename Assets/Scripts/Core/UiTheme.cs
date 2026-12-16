@@ -415,8 +415,9 @@ namespace CardboardPets.Core
             slotHot = new GUIStyle(slot);
             slotHot.normal.background = Rounded(32, 9, new Color(0.17f, 0.12f, 0.08f), Orange, 2);
 
-            hint = new GUIStyle(label) { fontSize = 12, fontStyle = FontStyle.Italic };
-            hint.normal.textColor = new Color(0.82f, 0.74f, 0.62f);
+            // Pistas: más claras y sin cursiva, para que se lean bien sobre el fondo oscuro.
+            hint = new GUIStyle(label) { fontSize = 12, fontStyle = FontStyle.Normal };
+            hint.normal.textColor = new Color(0.90f, 0.83f, 0.71f);
         }
 
         /// <summary>Disco con borde claro y centro de color (pulgar de los sliders).</summary>
@@ -454,7 +455,7 @@ namespace CardboardPets.Core
         }
 
         /// <summary>Rectángulo redondeado con borde, para estilos de 9 porciones.</summary>
-        static Texture2D Rounded(int size, int radius, Color fill, Color border, int borderWidth)
+        internal static Texture2D Rounded(int size, int radius, Color fill, Color border, int borderWidth)
         {
             var tex = new Texture2D(size, size, TextureFormat.RGBA32, false)
             {

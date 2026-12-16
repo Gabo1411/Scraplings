@@ -97,7 +97,7 @@ namespace CardboardPets.Viewer
         {
             if (ActiveWork.HasShape && ActiveWork.HasPaint)
             {
-                if (paintedMat == null) paintedMat = CardboardTextures.LitMaterial(ActiveWork.PaintFinal);
+                if (paintedMat == null) paintedMat = CardboardTextures.PaintedMaterial(ActiveWork.PaintFinal);
                 return paintedMat;
             }
             return plainMat;
@@ -162,43 +162,42 @@ namespace CardboardPets.Viewer
             if (!Mathf.Approximately(thickness, lastThickness)) Rebuild();
         }
 
-        float GuiScale() => Mathf.Max(1f, Screen.height / 720f);
-
         bool PointerOverPanel()
         {
-            Vector2 gui = new Vector2(Input.mousePosition.x, Screen.height - Input.mousePosition.y) / GuiScale();
-            return panelRect.Contains(gui);
+            Vector2 gui = new Vector2(Input.mousePosition.x, Screen.height - Input.mousePosition.y) / UiKit.GuiScale;
+            return panelRect.Contains(gui) || UiKit.PointerBlocked(Input.mousePosition);
         }
 
         // ------------------------------------------------------------------ UI
 
         void OnGUI()
         {
-            float s = GuiScale();
+            float s = UiKit.GuiScale;
             GUI.matrix = Matrix4x4.Scale(new Vector3(s, s, 1f));
-            panelRect = new Rect(10, 10, 320, 270);
+            UiKit.BeginUi();
+            Vector2 gs = UiKit.ScreenGui;
 
+            if (!string.IsNullOrEmpty(status) && Event.current.type == EventType.Layout) { UiKit.Toast(status, 4f); status = ""; }
+
+            panelRect = new Rect(10, 52, 320, 156);
             UiTheme.BeginPanel(ref panelRect, ActiveWork.IsAccessory ? "Accesorios · Extrusión" : "Taller · Extrusión a cartón");
 
             thickness = UiTheme.LabeledSlider("Grosor", thickness, 0.02f, 0.6f, $"{thickness:0.00}");
-
-            GUILayout.Space(6);
-            GUILayout.Label($"Polígono: {polyCount} pts   Malla: {vertCount} vértices / {triCount} triángulos");
-            GUILayout.Label("Arrastrá para orbitar, rueda para zoom. Sin tocar la cámara 10 s, gira sola.");
-            if (!string.IsNullOrEmpty(status))
-                GUILayout.Label("<color=#ffd27f>" + status + "</color>", Rich());
+            UiKit.Hint("<b>Arrastra</b> para orbitar · <b>Rueda</b> zoom · si no tocas la cámara, gira sola");
 
             GUILayout.FlexibleSpace();
             if (GUILayout.Button("Siguiente  ▶", GUILayout.Height(34))) SceneManager.LoadScene(SceneNames.Personalizar);
             if (GUILayout.Button("◀  Volver")) SceneManager.LoadScene(ActiveWork.IsAccessory ? SceneNames.Accesorios : SceneNames.Recorte);
             GUILayout.EndArea();
-        }
 
-        GUIStyle rich;
-        GUIStyle Rich()
-        {
-            if (rich == null) rich = new GUIStyle(GUI.skin.label) { richText = true, wordWrap = true };
-            return rich;
+            if (ActiveWork.IsAccessory) UiKit.ModeBanner(gs.x, "Haciendo un accesorio");
+            else
+            {
+                int step = UiKit.Stepper(gs.x, UiKit.StepExtrude);
+                if (step >= 0) SceneManager.LoadScene(UiKit.SceneForStep(step));
+            }
+            UiKit.ScaleButtons(gs.x);
+            UiKit.EndUi();
         }
     }
 }

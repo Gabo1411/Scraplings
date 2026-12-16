@@ -53,7 +53,6 @@ namespace CardboardPets.Painting
         // bandeja
         bool trayOpen = true;
         AccessoryData trayChoice;                // accesorio elegido en la bandeja (clic): queda seleccionado hasta añadirlo o borrarlo
-        float confirmDeleteUntil;                // el borrado de la bandeja pide confirmar con un segundo clic
         AccessoryData dragData;                  // accesorio que se arrastra desde la bandeja
         Vector2 dragStartMouse;
         bool dragMoved;
@@ -280,7 +279,7 @@ namespace CardboardPets.Painting
             if (!dragMoved && Vector2.Distance(Input.mousePosition, dragStartMouse) > 6f) dragMoved = true;
             if (!up) return;
 
-            if (!dragMoved) { trayChoice = dragData; confirmDeleteUntil = 0f; }   // un clic solo la elige: las opciones salen debajo
+            if (!dragMoved) trayChoice = dragData;   // un clic solo la elige: las opciones salen debajo
             else if (!overUi) DropFromTray(dragData, Input.mousePosition);      // soltado sobre el 3D
             dragData = null;
         }
@@ -379,113 +378,170 @@ namespace CardboardPets.Painting
             cam.transform.SetPositionAndRotation(pos, rot);
         }
 
-        // ------------------------------------------------------------------ Panel (IMGUI, dentro de un área)
+        // ------------------------------------------------------------------ Interfaz (IMGUI)
 
+        /// <summary>Lo poco que va en el panel de la izquierda: el resto está en la bandeja de abajo y en la barra flotante.</summary>
         public void DrawPanel()
         {
-            DrawTray();
-
-            GUILayout.Space(6);
-            GUILayout.Label("Herramienta", UiTheme.Heading);
-            GUILayout.BeginHorizontal();
-            var tool = Gizmo.tool;
-            if (GUILayout.Toggle(tool == TransformGizmo.Tool.Move, "Mover (W)", GUI.skin.button)) tool = TransformGizmo.Tool.Move;
-            if (GUILayout.Toggle(tool == TransformGizmo.Tool.Rotate, "Rotar (E)", GUI.skin.button)) tool = TransformGizmo.Tool.Rotate;
-            if (GUILayout.Toggle(tool == TransformGizmo.Tool.Scale, "Escalar (R)", GUI.skin.button)) tool = TransformGizmo.Tool.Scale;
-            Gizmo.tool = tool;
-            GUILayout.EndHorizontal();
-
-            GUILayout.Space(4);
-            GUILayout.BeginHorizontal();
-            GUI.enabled = CanUndo;
-            if (GUILayout.Button("↶  Deshacer (Ctrl+Z)")) Undo();
-            GUI.enabled = CanRedo;
-            if (GUILayout.Button("↷  Rehacer (Ctrl+Y)")) Redo();
-            GUI.enabled = true;
-            GUILayout.EndHorizontal();
-
-            GUILayout.Space(4);
-            if (Selected != null)
-            {
-                GUILayout.Label("Seleccionado: " + Selected.Placed.Data.Name);
-                GUILayout.BeginHorizontal();
-                if (GUILayout.Button("Duplicar (Ctrl+D)")) DuplicateSelected();
-                if (GUILayout.Button("Quitar de la criatura (Supr)")) DeleteSelected();
-                GUILayout.EndHorizontal();
-                if (GUILayout.Button("Repintar este accesorio")) EditRequested?.Invoke(Selected.Placed.Data);
-            }
-            else GUILayout.Label("Haz clic sobre un accesorio de la criatura para seleccionarlo; arrástralo para moverlo.", UiTheme.Hint);
-
-            GUILayout.Space(6);
-            if (GUILayout.Button("✂  Crear un accesorio nuevo  ▶", GUILayout.Height(30)))
-            {
-                SyncAll();
-                BeforeLeave?.Invoke();
-                SceneManager.LoadScene(SceneNames.Accesorios);
-            }
-
-            GUILayout.Space(4);
-            GUILayout.Label("Clic derecho + arrastrar: orbitar · Clic central (o Mayús + clic derecho) + arrastrar: mover la vista · Rueda: zoom. La cámara se centra en el accesorio seleccionado.", UiTheme.Hint);
+            GUILayout.Label($"Accesorios en la criatura: {Count}");
+            if (Selected != null) GUILayout.Label("Seleccionado: " + Selected.Placed.Data.Name, UiTheme.Heading);
+            else GUILayout.Label("Elige uno de la bandeja, o toca uno pegado en la criatura.", UiTheme.Hint);
         }
 
-        void DrawTray()
+        /// <summary>Pista de la barra de abajo para esta pestaña (los iconos y la bandeja la reemplazan al pasar el mouse).</summary>
+        public void SetHint()
         {
+            UiKit.Hint(Selected != null
+                ? "<b>Arrastra</b> el accesorio para moverlo · <b>W E R</b> mover, rotar, escalar · <b>Supr</b> quitar · <b>Ctrl+Z</b> deshacer · <b>Clic der</b> orbitar · <b>Clic central</b> mover la vista"
+                : "Elige un accesorio de la bandeja y pégalo en la criatura · <b>Clic</b> sobre uno pegado para seleccionarlo · <b>Clic der</b> orbitar");
+        }
+
+        const float SlotSize = 72f, TrayHeight = 120f;
+        int trayFirst;
+        GUIStyle tinyLabel;
+
+        /// <summary>Bandeja horizontal abajo: miniaturas grandes, "+" para crear uno nuevo y las acciones del accesorio elegido.</summary>
+        public void DrawBottomTray(float W, float H)
+        {
+            if (tinyLabel == null)
+            {
+                tinyLabel = new GUIStyle(UiTheme.Hint) { alignment = TextAnchor.UpperCenter, fontSize = 11, fontStyle = FontStyle.Normal, wordWrap = false, clipping = TextClipping.Clip };
+            }
+            Rect tray = new Rect(10f, H - TrayHeight - 52f, W - 20f, TrayHeight);
+            GUI.Box(tray, GUIContent.none);
+            UiKit.AddBlock(tray);
+
+            if (trayChoice != null && !AccessoryStore.InLibrary(trayChoice)) trayChoice = null;
             int n = AccessoryStore.Library.Count;
-            if (GUILayout.Button((trayOpen ? "▼  " : "▶  ") + $"Bandeja de accesorios ({n})")) trayOpen = !trayOpen;
-            if (!trayOpen) return;
+            float actionsW = trayChoice != null ? 250f : 0f;
+            const float arrowW = 26f, pad = 12f, step = SlotSize + 8f;
+            float inner = tray.width - pad * 2f - actionsW;
+            int total = n + 1;                                              // el primero es "+ Nuevo"
+            int capacity = Mathf.Max(1, Mathf.FloorToInt((inner - arrowW * 2f) / step));
+            bool paged = total > capacity;
+            if (!paged) trayFirst = 0;
+            trayFirst = Mathf.Clamp(trayFirst, 0, Mathf.Max(0, total - capacity));
+
+            float x = tray.x + pad;
+            float y = tray.y + 10f;
+            Event e = Event.current;
+
+            if (paged)
+            {
+                var left = new Rect(x, y + SlotSize * 0.5f - 18f, arrowW - 2f, 36f);
+                bool prevEn = GUI.enabled;
+                GUI.enabled = prevEn && trayFirst > 0;
+                if (GUI.Button(left, GUIContent.none)) trayFirst--;
+                GUI.enabled = prevEn;
+                UiTheme.DrawArrow(left, true);
+                x += arrowW;
+            }
+
+            for (int k = 0; k < capacity && trayFirst + k < total; k++)
+            {
+                int idx = trayFirst + k;
+                Rect r = new Rect(x + k * step, y, SlotSize, SlotSize);
+                if (idx == 0)
+                {
+                    // "+ Nuevo": fabrica un accesorio (recortar, extruir y pintar).
+                    bool hotNew = r.Contains(e.mousePosition);
+                    GUI.Box(r, GUIContent.none, hotNew ? UiTheme.SlotHot : UiTheme.Slot);
+                    if (e.type == EventType.Repaint)
+                    {
+                        var prev = GUI.color;
+                        GUI.color = UiTheme.Orange;
+                        GUI.DrawTexture(new Rect(r.center.x - 18f, r.center.y - 18f, 36f, 36f), UiKit.Icon(UiIcon.Plus));
+                        GUI.color = prev;
+                    }
+                    GUI.Label(new Rect(r.x - 4f, r.yMax + 1f, r.width + 8f, 16f), "Nuevo", tinyLabel);
+                    if (hotNew) UiKit.Hint("<b>Crear un accesorio nuevo</b>: se recorta, se extruye y se pinta como la criatura");
+                    if (e.type == EventType.MouseDown && e.button == 0 && hotNew && !ModalOpenGuard())
+                    {
+                        e.Use();
+                        SyncAll();
+                        BeforeLeave?.Invoke();
+                        SceneManager.LoadScene(SceneNames.Accesorios);
+                    }
+                    continue;
+                }
+
+                var d = AccessoryStore.Library[idx - 1];
+                bool hot = r.Contains(e.mousePosition) || dragData == d || trayChoice == d;
+                GUI.Box(r, new GUIContent(d.Thumb, d.Name), hot ? UiTheme.SlotHot : UiTheme.Slot);
+                GUI.Label(new Rect(r.x - 4f, r.yMax + 1f, r.width + 8f, 16f), d.Name, tinyLabel);
+                if (r.Contains(e.mousePosition)) UiKit.Hint($"<b>{d.Name}</b> · clic para elegirlo · arrástralo sobre la criatura para pegarlo");
+                if (e.type == EventType.MouseDown && e.button == 0 && r.Contains(e.mousePosition) && !ModalOpenGuard())
+                {
+                    dragData = d;
+                    dragMoved = false;
+                    dragStartMouse = Input.mousePosition;
+                    e.Use();
+                }
+            }
+
+            if (paged)
+            {
+                var right = new Rect(x + capacity * step - 6f, y + SlotSize * 0.5f - 18f, arrowW - 2f, 36f);
+                bool prevEn = GUI.enabled;
+                GUI.enabled = prevEn && trayFirst + capacity < total;
+                if (GUI.Button(right, GUIContent.none)) trayFirst++;
+                GUI.enabled = prevEn;
+                UiTheme.DrawArrow(right, false);
+            }
 
             if (n == 0)
             {
-                GUILayout.Label("Aún no hay accesorios. Crea el primero con el botón de abajo: se recorta, se extruye y se pinta como la criatura.", UiTheme.Hint);
-                return;
+                GUI.Label(new Rect(tray.x + pad + step + 8f, y + 8f, tray.width - step - pad * 3f, 60f),
+                          "Aún no hay accesorios. Crea el primero con el botón \"Nuevo\".", UiTheme.Hint);
             }
 
-            const int cols = 4;
-            const float cell = 62f;
-            var e = Event.current;
-            for (int i = 0; i < n; i += cols)
+            // Acciones del accesorio elegido (a la derecha).
+            if (trayChoice != null)
             {
-                GUILayout.BeginHorizontal();
-                for (int j = i; j < Mathf.Min(n, i + cols); j++)
+                var d = trayChoice;
+                float ax = tray.xMax - pad - actionsW + 10f, aw = actionsW - 10f;
+                GUI.Label(new Rect(ax, y - 4f, aw, 22f), d.Name, UiTheme.Heading);
+                if (GUI.Button(new Rect(ax, y + 22f, aw, 34f), "Añadir a la criatura")) { AddFromLibrary(d); UiKit.Toast("«" + d.Name + "» agregado"); }
+                if (GUI.Button(new Rect(ax, y + 60f, aw * 0.5f - 3f, 30f), "Repintar")) EditRequested?.Invoke(d);
+                if (GUI.Button(new Rect(ax + aw * 0.5f + 3f, y + 60f, aw * 0.5f - 3f, 30f), "Eliminar"))
                 {
-                    var d = AccessoryStore.Library[j];
-                    Rect r = GUILayoutUtility.GetRect(cell, cell, GUILayout.Width(cell), GUILayout.Height(cell));
-                    bool hot = r.Contains(e.mousePosition) || dragData == d || trayChoice == d;
-                    GUI.Box(r, new GUIContent(d.Thumb, d.Name), hot ? UiTheme.SlotHot : UiTheme.Slot);
-                    if (e.type == EventType.MouseDown && e.button == 0 && r.Contains(e.mousePosition))
-                    {
-                        dragData = d;
-                        dragMoved = false;
-                        dragStartMouse = Input.mousePosition;
-                        e.Use();
-                    }
+                    UiKit.Confirm("Eliminar de la bandeja", "«" + d.Name + "» deja de estar en la bandeja. Las criaturas que ya lo llevan lo conservan.", "Eliminar",
+                        () => { AccessoryStore.RemoveFromLibrary(d); if (trayChoice == d) trayChoice = null; UiKit.Toast("«" + d.Name + "» eliminado de la bandeja"); });
                 }
-                GUILayout.EndHorizontal();
             }
+        }
 
-            // Un clic elige el accesorio; abajo salen las opciones.
-            if (trayChoice != null && !AccessoryStore.InLibrary(trayChoice)) trayChoice = null;
-            if (trayChoice == null)
-            {
-                GUILayout.Label("Haz clic en un accesorio para elegirlo (o arrástralo sobre la criatura).", UiTheme.Hint);
-                return;
-            }
+        static bool ModalOpenGuard() => UiKit.ModalOpen;
 
-            GUILayout.Label("Elegido: " + trayChoice.Name, UiTheme.Heading);
-            if (GUILayout.Button("Añadir a la criatura", GUILayout.Height(28))) { AddFromLibrary(trayChoice); confirmDeleteUntil = 0f; }
-            if (GUILayout.Button("Repintar este accesorio")) EditRequested?.Invoke(trayChoice);
-            bool confirming = Time.unscaledTime < confirmDeleteUntil;
-            if (GUILayout.Button(confirming ? "¿Seguro? Haz clic otra vez para borrarlo" : "Eliminar de la bandeja"))
-            {
-                if (confirming)
-                {
-                    AccessoryStore.RemoveFromLibrary(trayChoice);
-                    trayChoice = null;
-                    confirmDeleteUntil = 0f;
-                }
-                else confirmDeleteUntil = Time.unscaledTime + 3f;
-            }
-            if (!confirming) GUILayout.Label("Borrar de la bandeja no quita los que ya están pegados en tus criaturas.", UiTheme.Hint);
+        /// <summary>Barra flotante sobre el accesorio seleccionado: mover, rotar, escalar, duplicar, repintar y quitar.</summary>
+        public void DrawFloatingBar(float W, float H)
+        {
+            if (Selected == null) return;
+            const float b = 40f, gap = 4f, padX = 8f;
+            int buttons = 6;
+            float w = padX * 2f + buttons * b + (buttons - 1) * gap + 12f, h = b + 14f;
+
+            Vector3 sp = cam.WorldToScreenPoint(Selected.transform.position);
+            float s = UiKit.GuiScale;
+            Vector2 anchor = new Vector2(sp.x / s, (Screen.height - sp.y) / s);
+            float minX = Mathf.Lerp(10f, 348f, UiTheme.PanelOpenAmount);
+            float maxY = H - TrayHeight - 52f - h - 8f;
+            var r = new Rect(Mathf.Clamp(anchor.x - w * 0.5f, minX, Mathf.Max(minX, W - w - 10f)), Mathf.Clamp(anchor.y - 150f, 96f, Mathf.Max(96f, maxY)), w, h);
+
+            GUI.Box(r, GUIContent.none);
+            UiKit.AddBlock(r);
+            float x = r.x + padX, y = r.y + 7f;
+            if (UiKit.IconButton(new Rect(x, y, b, b), UiIcon.Move, Gizmo.tool == TransformGizmo.Tool.Move, "Mover", "W")) Gizmo.tool = TransformGizmo.Tool.Move;
+            x += b + gap;
+            if (UiKit.IconButton(new Rect(x, y, b, b), UiIcon.Rotate, Gizmo.tool == TransformGizmo.Tool.Rotate, "Rotar", "E")) Gizmo.tool = TransformGizmo.Tool.Rotate;
+            x += b + gap;
+            if (UiKit.IconButton(new Rect(x, y, b, b), UiIcon.Scale, Gizmo.tool == TransformGizmo.Tool.Scale, "Escalar", "R")) Gizmo.tool = TransformGizmo.Tool.Scale;
+            x += b + gap + 12f;
+            if (UiKit.IconButton(new Rect(x, y, b, b), UiIcon.Copy, false, "Duplicar", "Ctrl+D")) DuplicateSelected();
+            x += b + gap;
+            if (UiKit.IconButton(new Rect(x, y, b, b), UiIcon.Pencil, false, "Repintar este accesorio (cambia en todas las criaturas que lo llevan)")) EditRequested?.Invoke(Selected.Placed.Data);
+            x += b + gap;
+            if (UiKit.IconButton(new Rect(x, y, b, b), UiIcon.Trash, false, "Quitar de la criatura", "Supr")) DeleteSelected();
         }
 
         /// <summary>Dibujar al final de OnGUI, fuera del panel: la miniatura "fantasma" que sigue al cursor al arrastrar.</summary>
