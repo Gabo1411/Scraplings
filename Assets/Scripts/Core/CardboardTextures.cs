@@ -134,6 +134,12 @@ namespace CardboardPets.Core
             var m = new Material(Shader.Find("Standard")) { mainTexture = tex };
             m.SetFloat("_Glossiness", smoothness);
             m.SetFloat("_Metallic", 0f);
+            // Sin brillos ni reflejos del entorno: el cartón pintado es mate. Con ellos el negro se ve gris
+            // (el 4% de reflexión de cualquier material no metálico).
+            m.SetFloat("_SpecularHighlights", 0f);
+            m.SetFloat("_GlossyReflections", 0f);
+            m.EnableKeyword("_SPECULARHIGHLIGHTS_OFF");
+            m.EnableKeyword("_GLOSSYREFLECTIONS_OFF");
             return m;
         }
 

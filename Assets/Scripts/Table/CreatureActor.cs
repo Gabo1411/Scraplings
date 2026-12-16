@@ -60,6 +60,8 @@ namespace CardboardPets.Table
         GameObject hullGo;
         MeshCollider hullCol;
         Mesh hullMesh;
+        // Los accesorios también chocan al caer: un casco convexo por cada uno (hijos de hullGo, mismo giro y escala que se ven).
+        readonly List<(Mesh mesh, Matrix4x4 local)> accessoryHulls = new List<(Mesh, Matrix4x4)>();
         Quaternion poseRot = Quaternion.identity;                    // cómo quedó tendida
         float restOffsetY, lieTimer, standT, physTimer, restTimer;
 
@@ -293,6 +295,11 @@ namespace CardboardPets.Table
                     : hullGo.transform.localToWorldMatrix;
                 float min = float.MaxValue;
                 foreach (var v in hullMesh.vertices) min = Mathf.Min(min, m.MultiplyPoint3x4(v).y);
+                foreach (var (mesh, local) in accessoryHulls)
+                {
+                    Matrix4x4 am = m * local;
+                    foreach (var v in mesh.vertices) min = Mathf.Min(min, am.MultiplyPoint3x4(v).y);
+                }
                 return min;
             }
         }
@@ -329,6 +336,28 @@ namespace CardboardPets.Table
             hullCol.convex = true;
             hullCol.sharedMesh = hullMesh;
             hullCol.sharedMaterial = cardboardPhysics;
+
+            // Accesorios: cada uno con su casco, para que choquen igual que el cuerpo (si no, lo atraviesan al caer de espaldas).
+            accessoryHulls.Clear();
+            for (int i = 0; i < Data.Accessories.Count; i++)
+            {
+                var pa = Data.Accessories[i];
+                if (pa.Data == null || pa.Data.Polygon == null || pa.Data.Polygon.Length < 3) continue;
+                var ahull = PolygonUtils.ConvexHull(new List<Vector2>(pa.Data.Polygon), 20);
+                if (ahull.Count < 3) continue;
+                var amesh = CardboardMeshBuilder.Build(ahull, Mathf.Max(pa.Data.Thickness, 0.04f), 1f);
+                var ago = new GameObject("AccessoryHull" + i);
+                ago.layer = CreatureLayer;
+                ago.transform.SetParent(hullGo.transform, false);
+                ago.transform.localPosition = pa.Position;
+                ago.transform.localRotation = pa.Rotation;
+                ago.transform.localScale = pa.Scale;
+                var acol = ago.AddComponent<MeshCollider>();
+                acol.convex = true;
+                acol.sharedMesh = amesh;
+                acol.sharedMaterial = cardboardPhysics;
+                accessoryHulls.Add((amesh, Matrix4x4.TRS(pa.Position, pa.Rotation, pa.Scale)));
+            }
 
             // Se ve tal cual es: sin aplastado ni balanceo.
             squash = 1f; landSquash = 0f; roll = 0f; popScale = 1f; hoverScale = 1f;
@@ -398,6 +427,8 @@ namespace CardboardPets.Table
         {
             if (hullGo != null) { Scenery.Kill(hullGo); hullGo = null; hullCol = null; }
             if (hullMesh != null) { Scenery.Kill(hullMesh); hullMesh = null; }
+            foreach (var (mesh, _) in accessoryHulls) if (mesh != null) Scenery.Kill(mesh);
+            accessoryHulls.Clear();
             if (rb != null) { Scenery.Kill(rb); rb = null; }
 
             Ground = ground;

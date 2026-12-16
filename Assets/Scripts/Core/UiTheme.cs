@@ -184,13 +184,17 @@ namespace CardboardPets.Core
             if (t > 0.001f)
             {
                 GUI.Box(drawn, title);
-                if (GUI.Button(new Rect(drawn.xMax - 38f, drawn.y + 7f, 30f, 24f), "◀")) PanelsCollapsed = true;
+                // La flecha se dibuja (no es un carácter de la fuente): así queda siempre centrada en el botón.
+                var closeBtn = new Rect(drawn.xMax - 38f, drawn.y + 7f, 30f, 24f);
+                if (GUI.Button(closeBtn, GUIContent.none)) PanelsCollapsed = true;
+                DrawArrow(closeBtn, true);
             }
             if (t < 0.999f)
             {
                 var prev = GUI.color;
                 GUI.color = new Color(1f, 1f, 1f, 1f - t);
-                if (GUI.Button(tab, "▶  Menú") && t < 0.5f) PanelsCollapsed = false;
+                if (GUI.Button(tab, "Menú") && t < 0.5f) PanelsCollapsed = false;
+                DrawArrow(new Rect(tab.x + 6f, tab.y, 26f, tab.height), false);
                 GUI.color = prev;
             }
 
@@ -201,6 +205,55 @@ namespace CardboardPets.Core
 
             panel = t > 0.02f ? drawn : tab;                                    // lo que bloquea al mouse
             return t > 0.5f;
+        }
+
+        static Texture2D arrowLeft, arrowRight;
+
+        /// <summary>Triángulo suavizado (apunta a la izquierda o a la derecha), generado una sola vez.</summary>
+        static Texture2D ArrowTexture(bool left)
+        {
+            const int N = 32;
+            var tex = new Texture2D(N, N, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Bilinear, hideFlags = HideFlags.HideAndDontSave };
+            var px = new Color32[N * N];
+            // Triángulo con la punta a la izquierda: vértices (4,16), (26,4), (26,28); se supermuestrea para suavizar el borde.
+            Vector2 a = new Vector2(4f, 16f), b = new Vector2(26f, 4f), c = new Vector2(26f, 28f);
+            for (int y = 0; y < N; y++)
+                for (int x = 0; x < N; x++)
+                {
+                    int hits = 0;
+                    for (int sy = 0; sy < 4; sy++)
+                        for (int sx = 0; sx < 4; sx++)
+                        {
+                            float fx = x + (sx + 0.5f) / 4f, fy = y + (sy + 0.5f) / 4f;
+                            if (left ? InTriangle(new Vector2(fx, fy), a, b, c) : InTriangle(new Vector2(N - fx, fy), a, b, c)) hits++;
+                        }
+                    px[y * N + x] = new Color32(255, 255, 255, (byte)(hits * 255 / 16));
+                }
+            tex.SetPixels32(px);
+            tex.Apply(false);
+            return tex;
+        }
+
+        static bool InTriangle(Vector2 p, Vector2 a, Vector2 b, Vector2 c)
+        {
+            float d1 = (p.x - b.x) * (a.y - b.y) - (a.x - b.x) * (p.y - b.y);
+            float d2 = (p.x - c.x) * (b.y - c.y) - (b.x - c.x) * (p.y - c.y);
+            float d3 = (p.x - a.x) * (c.y - a.y) - (c.x - a.x) * (p.y - a.y);
+            bool neg = d1 < 0 || d2 < 0 || d3 < 0, pos = d1 > 0 || d2 > 0 || d3 > 0;
+            return !(neg && pos);
+        }
+
+        /// <summary>Flecha pequeña centrada en el rectángulo, del color del texto de los botones.</summary>
+        public static void DrawArrow(Rect r, bool left)
+        {
+            if (Event.current.type != EventType.Repaint) return;
+            if (arrowLeft == null) { arrowLeft = ArrowTexture(true); arrowRight = ArrowTexture(false); }
+            const float size = 13f;
+            var box = new Rect(r.center.x - size * 0.5f, r.center.y - size * 0.5f, size, size);
+            var prev = GUI.color;
+            GUI.color = new Color(0.20f, 0.12f, 0.06f, prev.a);
+            GUI.DrawTexture(box, left ? arrowLeft : arrowRight);
+            GUI.color = prev;
         }
 
         /// <summary>Panel con título, dibujado con el estilo del tema.</summary>

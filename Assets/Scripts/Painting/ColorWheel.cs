@@ -23,6 +23,12 @@ namespace CardboardPets.Painting
         enum Drag { None, Hue, SV }
         Drag drag;
 
+        /// <summary>true mientras se arrastra el selector (con el botón apretado desde la rueda).</summary>
+        public bool Dragging => drag != Drag.None && GUIUtility.hotControl != 0;
+
+        /// <summary>Si es true la rueda ignora el mouse (por ejemplo, mientras se está pintando con el botón apretado).</summary>
+        public bool Locked;
+
         public ColorWheel()
         {
             ring = BuildRing();
@@ -126,6 +132,14 @@ namespace CardboardPets.Painting
             Event e = Event.current;
             bool changed = false;
 
+            // Seguridad: si el botón ya no está apretado (o se pinta), se suelta el arrastre aunque no llegara el MouseUp.
+            if (drag != Drag.None && (Locked || !Input.GetMouseButton(0)))
+            {
+                if (GUIUtility.hotControl == id) GUIUtility.hotControl = 0;
+                drag = Drag.None;
+            }
+            if (Locked) { if (e.type == EventType.Repaint) DrawWheel(r, sq, c, outer, inner); return false; }
+
             switch (e.type)
             {
                 case EventType.MouseDown:
@@ -162,16 +176,21 @@ namespace CardboardPets.Painting
                     break;
 
                 case EventType.Repaint:
-                    GUI.DrawTexture(r, ring, ScaleMode.StretchToFill, true);
-                    GUI.DrawTexture(sq, square, ScaleMode.StretchToFill, false);
-
-                    float ang = H * Mathf.PI * 2f;
-                    float mid = (outer + inner) * 0.5f;
-                    DrawMarker(new Vector2(c.x + Mathf.Cos(ang) * mid, c.y - Mathf.Sin(ang) * mid));
-                    DrawMarker(new Vector2(sq.x + S * sq.width, sq.y + (1f - V) * sq.height));
+                    DrawWheel(r, sq, c, outer, inner);
                     break;
             }
             return changed;
+        }
+
+        void DrawWheel(Rect r, Rect sq, Vector2 c, float outer, float inner)
+        {
+            GUI.DrawTexture(r, ring, ScaleMode.StretchToFill, true);
+            GUI.DrawTexture(sq, square, ScaleMode.StretchToFill, false);
+
+            float ang = H * Mathf.PI * 2f;
+            float mid = (outer + inner) * 0.5f;
+            DrawMarker(new Vector2(c.x + Mathf.Cos(ang) * mid, c.y - Mathf.Sin(ang) * mid));
+            DrawMarker(new Vector2(sq.x + S * sq.width, sq.y + (1f - V) * sq.height));
         }
 
         bool ApplyPointer(Vector2 m, Vector2 c, Rect sq)

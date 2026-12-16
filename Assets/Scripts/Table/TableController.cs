@@ -403,7 +403,43 @@ namespace CardboardPets.Table
             sTarget = Vector3.Lerp(sTarget, camTarget, k);
 
             Quaternion rot = Quaternion.Euler(sPitch, sYaw, 0f);
-            cam.transform.SetPositionAndRotation(sTarget - rot * Vector3.forward * sDist, rot);
+            Vector3 fwd = rot * Vector3.forward;
+            float d = Mathf.Min(sDist, MaxDistanceInRoom(sTarget, fwd));      // la cámara se acerca si el cuarto no le deja más lugar
+            cam.transform.SetPositionAndRotation(sTarget - fwd * d, rot);
+        }
+
+        const float RoomMargin = 1.2f;
+
+        /// <summary>
+        /// Distancia máxima a la que puede quedar la cámara "detrás" del objetivo (mirando hacia fwd) sin salir de la
+        /// habitación: ni atravesar paredes, ni el techo, ni el suelo. Así nunca se ve el cuarto desde afuera.
+        /// </summary>
+        public static float MaxDistanceInRoom(Vector3 target, Vector3 fwd, float margin = RoomMargin, float minDistance = 2f)
+        {
+            Vector3 lo = new Vector3(-RoomBuilder.HalfX + margin, margin, -RoomBuilder.HalfZ + margin);
+            Vector3 hi = new Vector3(RoomBuilder.HalfX - margin, RoomBuilder.Height - margin, RoomBuilder.HalfZ - margin);
+            float best = float.MaxValue;
+            for (int i = 0; i < 3; i++)
+            {
+                float f = fwd[i];
+                if (Mathf.Abs(f) < 1e-4f) continue;
+                // posición de la cámara en este eje: target - f * d
+                float limit = f > 0f ? (target[i] - lo[i]) / f : (hi[i] - target[i]) / -f;
+                best = Mathf.Min(best, limit);
+            }
+            return Mathf.Max(minDistance, best);
+        }
+
+        const float DoubleClickTime = 0.4f;
+        CreatureActor lastClicked;
+        float lastClickTime;
+
+        /// <summary>Lleva la criatura de vuelta a "Personalizar" para cambiar su pintura, sus accesorios o su nombre.</summary>
+        void EditCreature(CreatureActor a)
+        {
+            SaveNow();
+            EditSession.Begin(a.Data);
+            SceneManager.LoadScene(SceneNames.Personalizar);
         }
 
         void HandleGrab(bool overUi)
@@ -420,9 +456,15 @@ namespace CardboardPets.Table
                 if (under != null && !under.CanBeGrabbed) under = null;               // tendidas o cayendo: no se agarran
                 foreach (var a in actors) if (a != null) a.Hovered = a == under;
                 CursorOverCreature = under != null;
+                hoveredForHint = under;
 
+                // Editar: doble click sobre la criatura, o la tecla E mientras se la señala.
+                if (under != null && Input.GetKeyDown(KeyCode.E)) { EditCreature(under); return; }
                 if (under != null && Input.GetMouseButtonDown(0))
                 {
+                    if (under == lastClicked && Time.unscaledTime - lastClickTime < DoubleClickTime) { EditCreature(under); return; }
+                    lastClicked = under;
+                    lastClickTime = Time.unscaledTime;
                     held = under;
                     held.Hovered = false;
                     held.Grab(holdLift);
@@ -431,6 +473,10 @@ namespace CardboardPets.Table
             }
 
             CursorOverCreature = true;
+            hoveredForHint = null;
+
+            // E con la criatura en la mano: la suelta donde está y la edita.
+            if (Input.GetKeyDown(KeyCode.E)) { var a = held; held = null; a.Drop(); EditCreature(a); return; }
 
             // ¿El cursor está sobre el cesto de la pantalla (abajo a la derecha)?
             bool overTrash = CursorOverBin();
@@ -480,6 +526,9 @@ namespace CardboardPets.Table
         // ------------------------------------------------------------------ UI
 
         /// <summary>Nombre flotante sobre la criatura señalada, con fundido suave.</summary>
+        GUIStyle editHint;
+        CreatureActor hoveredForHint;
+
         void DrawNameTags(float s)
         {
             if (Event.current.type != EventType.Repaint) return;
@@ -498,6 +547,12 @@ namespace CardboardPets.Table
                 float y = (Screen.height - sp.y) / s - size.y + (1f - t) * 10f;          // sube al aparecer
                 GUI.color = new Color(1f, 1f, 1f, t);
                 GUI.Label(new Rect(x - size.x * 0.5f, y, size.x, size.y), a.Data.Name, style);
+                // Pista bajo el nombre mientras se la señala (no si ya está en la mano).
+                if (a == hoveredForHint)
+                {
+                    if (editHint == null) editHint = new GUIStyle(UiTheme.Hint) { alignment = TextAnchor.UpperCenter, wordWrap = false };
+                    GUI.Label(new Rect(x - 70f, y + size.y - 2f, 140f, 20f), "E o doble clic: editar", editHint);
+                }
             }
             GUI.color = prev;
         }
@@ -507,13 +562,14 @@ namespace CardboardPets.Table
             float s = GuiScale();
             GUI.matrix = Matrix4x4.Scale(new Vector3(s, s, 1f));
             DrawNameTags(s);
-            panelRect = new Rect(10, 10, 320, 300);
+            panelRect = new Rect(10, 10, 320, 340);
 
             UiTheme.BeginPanel(ref panelRect, "Sala de estar · La mesa");
 
             GUILayout.Label($"Criaturas en la mesa: {actors.Count}");
             GUILayout.Label("Click izq sobre una criatura: agarrarla y moverla; soltar para dejarla caer. " +
                             "Si la sueltas fuera de la mesa cae al suelo y reaparece tendida; si la arrastras al cesto de la esquina de la pantalla, se borra.");
+            GUILayout.Label("Doble click sobre una criatura (o E mientras la señalas): editarla — pintura, accesorios y nombre.");
             GUILayout.Label("Click der + arrastrar: rotar · Click central o WASD: desplazar · Rueda: zoom");
             if (!string.IsNullOrEmpty(status)) GUILayout.Label(status);
             GUILayout.Label(SaveSystem.HasSaved ? $"<color=#bfe3a8>Guardado automático · {SaveSystem.LastSaved:HH:mm:ss}</color>"

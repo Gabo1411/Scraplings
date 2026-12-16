@@ -414,6 +414,234 @@ namespace CardboardPets.EditorTools
                 Check("corte: con el mouse lejos de la línea no avanza por su cuenta", f2.Param - before < 0.3f, $"(avanzó {f2.Param - before:0.00})");
             }
 
+            // 8d) Editar una criatura de la mesa
+            {
+                string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "cardboardpets_edit_" + System.Guid.NewGuid().ToString("N"));
+                var sq = new List<Vector2> { new(-1, 0), new(1, 0), new(1, 2), new(-1, 2) };
+                var poly = PolygonUtils.NormalizeToBase(sq, CreatureStore.StandardSize);
+                CreatureStore.Restore(new List<CreatureData>());
+                AccessoryStore.Restore(new List<AccessoryData>());
+                ShapeStore.Clear();
+
+                var acc = AccessoryStore.Add(Star(), "Estrella", CardboardTextures.CreateTinted(Color.green, 64, 2), 0.09f);
+                var cre = CreatureStore.Add(poly, CardboardTextures.CreateTinted(Color.magenta, 64, 3), 0.25f, "Bobi");
+                cre.HasPosition = true;
+                cre.Position = new Vector3(2f, 0f, 1f);
+                const int N = 16;
+                cre.PaintLayer = new Color32[N * N];
+                for (int i = 0; i < cre.PaintLayer.Length; i++) cre.PaintLayer[i] = new Color32(200, 30, 30, (byte)(i % 256));
+                cre.PaintLayerSize = N;
+                cre.Accessories.Add(new PlacedAccessory { Data = acc, Position = new Vector3(0.3f, 1.5f, 0f), Scale = Vector3.one * 0.6f });
+
+                // La capa de pintura sobrevive al guardado
+                SaveSystem.SaveTo(dir);
+                string oldFace = System.IO.Path.Combine(dir, "cre_" + cre.Id + ".png");
+                Check("editar: el guardado incluye la capa de pintura", System.IO.File.Exists(System.IO.Path.Combine(dir, "crl_" + cre.Id + ".png")) && System.IO.File.Exists(oldFace));
+                string id = cre.Id;
+                CreatureStore.Restore(new List<CreatureData>());
+                AccessoryStore.Restore(new List<AccessoryData>());
+                SaveSystem.LoadFrom(dir);
+                var loaded = CreatureStore.All[0];
+                var lay = loaded.LoadLayer(out int lsize);
+                Check("editar: la capa se recupera del PNG", lay != null && lsize == N && lay[5].r == 200 && lay[5].a == 5, lay == null ? "(null)" : $"({lsize}, a={lay[5].a})");
+
+                // Empezar a editar: la forma, la pintura y los accesorios (a la escala del editor) pasan a los puentes
+                EditSession.Begin(loaded);
+                const float editSize = 4f;
+                bool init1 = EditSession.ConsumeInit(), init2 = EditSession.ConsumeInit();
+                EditSession.LoadPlaced(editSize);
+                Check("editar: la silueta y la pintura pasan al taller de personalización",
+                      ShapeStore.HasShape && ShapeStore.Current.Count == loaded.Polygon.Length && PaintStore.Layer != null && PaintStore.Size == N);
+                Check("editar: los accesorios se cargan una sola vez y a la escala del editor",
+                      init1 && !init2 && AccessoryStore.Placed.Count == 1 &&
+                      Mathf.Abs(AccessoryStore.Placed[0].Scale.x - 0.6f * editSize / CreatureStore.StandardSize) < 1e-4f &&
+                      Mathf.Abs(AccessoryStore.Placed[0].Position.y - 1.5f * editSize / CreatureStore.StandardSize) < 1e-4f);
+
+                // Aplicar cambios: la misma criatura, con la cara, el nombre y los accesorios nuevos, y sigue en su lugar
+                var newFace = CardboardTextures.CreateTinted(Color.cyan, 64, 9);
+                var newLayer = new Color32[N * N];
+                newLayer[3] = new Color32(1, 2, 3, 255);
+                AccessoryStore.Placed[0].Position += new Vector3(0.4f, 0f, 0f);
+                bool applied = EditSession.Apply("  Bobi II ", newFace, newLayer, N, AccessoryStore.Placed, editSize);
+                float k = CreatureStore.StandardSize / editSize;
+                Check("editar: aplica sobre la misma criatura (mismo id, mismo lugar, nombre nuevo)",
+                      applied && CreatureStore.Count == 1 && loaded.Id == id && loaded.Name == "Bobi II" && loaded.Revision == 1 && loaded.Face == newFace &&
+                      Vector3.Distance(loaded.Position, new Vector3(2f, 0f, 1f)) < 1e-4f && loaded.HasPosition);
+                Check("editar: los accesorios vuelven a la escala de la mesa",
+                      loaded.Accessories.Count == 1 && Mathf.Abs(loaded.Accessories[0].Scale.x - 0.6f) < 1e-4f &&
+                      Mathf.Abs(loaded.Accessories[0].Position.x - (0.3f * editSize / CreatureStore.StandardSize + 0.4f) * k) < 1e-4f);
+                EditSession.End();
+                Check("editar: al terminar quedan limpios los puentes", !EditSession.Active && !ShapeStore.HasShape && !PaintStore.HasPaint && AccessoryStore.Placed.Count == 0);
+
+                // Lo nuevo se guarda con otro nombre de archivo y lo viejo se limpia
+                SaveSystem.SaveTo(dir);
+                Check("editar: el guardado reemplaza la cara y la capa viejas",
+                      !System.IO.File.Exists(oldFace) && System.IO.File.Exists(System.IO.Path.Combine(dir, "cre_" + id + "_r1.png")) &&
+                      System.IO.File.Exists(System.IO.Path.Combine(dir, "crl_" + id + "_r1.png")) && !System.IO.File.Exists(System.IO.Path.Combine(dir, "crl_" + id + ".png")));
+                CreatureStore.Restore(new List<CreatureData>());
+                AccessoryStore.Restore(new List<AccessoryData>());
+                SaveSystem.LoadFrom(dir);
+                var again = CreatureStore.All[0];
+                var lay2 = again.LoadLayer(out _);
+                Check("editar: tras recargar se conserva la edición", again.Name == "Bobi II" && again.Revision == 1 && lay2 != null && lay2[3].a == 255 && again.Accessories.Count == 1);
+
+                // Criatura de una partida vieja (sin capa): se parte de su cara anterior
+                CreatureStore.Restore(new List<CreatureData>());
+                var legacy = CreatureStore.Add(poly, CardboardTextures.CreateTinted(Color.yellow, 64, 4), 0.25f, "Vieja");
+                EditSession.Begin(legacy);
+                Check("editar: sin capa guardada no hay pintura en el puente (el editor la reconstruye de la cara)", !PaintStore.HasPaint);
+                EditSession.Apply("Vieja", CardboardTextures.CreateTinted(Color.red, 64, 5), new Color32[N * N], N, new List<PlacedAccessory>(), editSize);
+                Check("editar: una criatura vieja ya guarda su capa al terminar", legacy.PaintLayer != null && legacy.PaintLayerSize == N);
+                EditSession.End();
+
+                CreatureStore.Restore(new List<CreatureData>());
+                AccessoryStore.Restore(new List<AccessoryData>());
+                try { System.IO.Directory.Delete(dir, true); } catch { }
+            }
+
+            // 8d2) Reconstruir la capa de pintura a partir de una cara ya pintada, y repintar accesorios
+            {
+                const int N = 64;
+                var baseTex = CardboardTextures.CreateFace(N, 11);
+                var basePx = baseTex.GetPixels32();
+                Object.DestroyImmediate(baseTex);
+                var painted = new Color32[N * N];
+                for (int y = 8; y < 40; y++)
+                    for (int x = 10; x < 50; x++)
+                        painted[y * N + x] = new Color32(40, 170, 60, 255);
+                var canvas = new CardboardPets.Painting.PaintCanvas(N, basePx, painted);
+                var faceTex = canvas.Texture;
+                var extracted = CardboardPets.Painting.PaintCanvas.ExtractLayer(faceTex.GetPixels32(), basePx);
+                var again = new CardboardPets.Painting.PaintCanvas(N, basePx, extracted);
+                int worstDiff = 0, paintedPx = 0, stray = 0;
+                for (int y = 0; y < N; y++)
+                    for (int x = 0; x < N; x++)
+                    {
+                        Color32 a0 = canvas.FinalAt(x, y), a1 = again.FinalAt(x, y);
+                        worstDiff = Mathf.Max(worstDiff, Mathf.Abs(a0.r - a1.r), Mathf.Abs(a0.g - a1.g), Mathf.Abs(a0.b - a1.b));
+                        bool inside = x >= 10 && x < 50 && y >= 8 && y < 40;
+                        if (extracted[y * N + x].a > 0) { paintedPx++; if (!inside) stray++; }
+                    }
+                Check("repintar: la capa reconstruida da la misma cara", worstDiff <= 3, $"(diferencia máx {worstDiff})");
+                Check("repintar: solo lo pintado queda en la capa (el cartón liso no)", paintedPx > 1200 && stray == 0, $"({paintedPx} px, {stray} fuera)");
+
+                // Repintar un accesorio de la bandeja: mismo dato, cara nueva, otro archivo en el guardado
+                string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "cardboardpets_accedit_" + System.Guid.NewGuid().ToString("N"));
+                CreatureStore.Restore(new List<CreatureData>());
+                AccessoryStore.Restore(new List<AccessoryData>());
+                var acc = AccessoryStore.Add(Star(), "Espada", CardboardTextures.CreateTinted(Color.gray, 64, 2), 0.09f);
+                string id = acc.Id;
+                AccessoryDraft.BeginEdit(acc);
+                Check("repintar: el borrador parte de la forma, el grosor y el accesorio", AccessoryDraft.Active && AccessoryDraft.Editing == acc &&
+                      AccessoryDraft.Polygon.Count == acc.Polygon.Length && Mathf.Abs(AccessoryDraft.Thickness - 0.09f) < 1e-5f);
+                SaveSystem.SaveTo(dir);
+                var newFace = CardboardTextures.CreateTinted(Color.red, 64, 7);
+                AccessoryStore.Update(acc, "Espada roja", newFace, 0.09f);
+                Check("repintar: se actualiza el mismo accesorio (nombre, cara, revisión, miniatura)",
+                      AccessoryStore.Library.Count == 1 && acc.Id == id && acc.Name == "Espada roja" && acc.Face == newFace && acc.Revision == 1 && acc.Thumb != null);
+                AccessoryDraft.Clear();
+                Check("repintar: al terminar el borrador queda limpio", !AccessoryDraft.Active && AccessoryDraft.Editing == null && !AccessoryDraft.HasShape);
+                SaveSystem.SaveTo(dir);
+                Check("repintar: el guardado usa un archivo nuevo y limpia el viejo",
+                      !System.IO.File.Exists(System.IO.Path.Combine(dir, "acc_" + id + ".png")) && System.IO.File.Exists(System.IO.Path.Combine(dir, "acc_" + id + "_r1.png")));
+                AccessoryStore.Restore(new List<AccessoryData>());
+                SaveSystem.LoadFrom(dir);
+                Check("repintar: tras recargar se conserva", AccessoryStore.Library.Count == 1 && AccessoryStore.Library[0].Name == "Espada roja" && AccessoryStore.Library[0].Revision == 1 && AccessoryStore.Library[0].Face != null);
+                AccessoryStore.Restore(new List<AccessoryData>());
+                try { System.IO.Directory.Delete(dir, true); } catch { }
+            }
+
+            // 8e) Bandeja de accesorios: borrar, y deshacer/rehacer al pegar
+            {
+                string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "cardboardpets_tray_" + System.Guid.NewGuid().ToString("N"));
+                var sq = new List<Vector2> { new(-1, 0), new(1, 0), new(1, 2), new(-1, 2) };
+                var poly = PolygonUtils.NormalizeToBase(sq, CreatureStore.StandardSize);
+                CreatureStore.Restore(new List<CreatureData>());
+                AccessoryStore.Restore(new List<AccessoryData>());
+                ShapeStore.Clear();
+
+                var used = AccessoryStore.Add(Star(), "Usado", CardboardTextures.CreateTinted(Color.green, 64, 2), 0.09f);
+                var free = AccessoryStore.Add(Star(), "Libre", CardboardTextures.CreateTinted(Color.blue, 64, 3), 0.09f);
+                var cre = CreatureStore.Add(poly, null, 0.25f, "Con accesorio");
+                cre.Accessories.Add(new PlacedAccessory { Data = used, Position = new Vector3(0f, 1f, 0f), Scale = Vector3.one });
+
+                Check("bandeja: se puede saber si un accesorio está en uso", AccessoryStore.IsInUse(used) && !AccessoryStore.IsInUse(free));
+                Check("bandeja: borrar uno que nadie usa libera su pintura", AccessoryStore.RemoveFromLibrary(free) && free.Face == null && AccessoryStore.Library.Count == 1);
+                Check("bandeja: borrar dos veces no hace nada", !AccessoryStore.RemoveFromLibrary(free));
+                Check("bandeja: borrar uno en uso conserva su pintura para la criatura", AccessoryStore.RemoveFromLibrary(used) && used.Face != null && AccessoryStore.Library.Count == 0);
+
+                SaveSystem.SaveTo(dir);
+                CreatureStore.Restore(new List<CreatureData>());
+                AccessoryStore.Restore(new List<AccessoryData>());
+                SaveSystem.LoadFrom(dir);
+                Check("bandeja: lo borrado no vuelve a la bandeja al recargar, pero la criatura conserva su accesorio",
+                      AccessoryStore.Library.Count == 0 && CreatureStore.Count == 1 &&
+                      CreatureStore.All[0].Accessories.Count == 1 && CreatureStore.All[0].Accessories[0].Data != null &&
+                      CreatureStore.All[0].Accessories[0].Data.Face != null && CreatureStore.All[0].Accessories[0].Data.Name == "Usado");
+                // Sin criatura que lo lleve, el accesorio oculto desaparece del guardado
+                CreatureStore.Restore(new List<CreatureData>());
+                SaveSystem.SaveTo(dir);
+                Check("bandeja: sin criaturas que lo lleven, el guardado lo limpia", System.IO.Directory.GetFiles(dir, "acc_*.png").Length == 0);
+
+                // Deshacer / rehacer al pegar y quitar accesorios
+                CreatureStore.Restore(new List<CreatureData>());
+                AccessoryStore.Restore(new List<AccessoryData>());
+                var star = AccessoryStore.Add(Star(), "Estrella", null, 0.09f);
+                var camGo = new GameObject("TestCam");
+                var cam = camGo.AddComponent<Camera>();
+                var body = new GameObject("TestBody").transform;
+                var ed = new CardboardPets.Painting.AccessoryEditor(cam, body, 4f, 4f, 0.33f);
+                ed.AddFromLibrary(star);
+                ed.AddFromLibrary(star);
+                bool two = ed.Count == 2 && AccessoryStore.Placed.Count == 2 && ed.CanUndo && !ed.CanRedo;
+                ed.Undo();
+                bool one = ed.Count == 1 && AccessoryStore.Placed.Count == 1 && ed.CanRedo;
+                ed.Redo();
+                bool again = ed.Count == 2 && AccessoryStore.Placed.Count == 2 && !ed.CanRedo;
+                ed.Select(null);
+                ed.AddFromLibrary(star);                                  // queda seleccionado el tercero
+                ed.DeleteSelected();
+                bool deleted = ed.Count == 2;
+                ed.Undo();
+                bool restored = ed.Count == 3 && AccessoryStore.Placed.Count == 3;
+                Check("deshacer: pegar y volver a pegar", two && one && again, $"({two}, {one}, {again})");
+                Check("deshacer: borrar un accesorio y recuperarlo", deleted && restored, $"({deleted}, {restored})");
+                ed.Dispose();
+                Object.DestroyImmediate(camGo);
+                Object.DestroyImmediate(body.gameObject);
+                AccessoryStore.ClearPlaced();
+
+                CreatureStore.Restore(new List<CreatureData>());
+                AccessoryStore.Restore(new List<AccessoryData>());
+                try { System.IO.Directory.Delete(dir, true); } catch { }
+            }
+
+            // 8f) La cámara de la mesa no sale de la habitación
+            {
+                int outside = 0, total = 0;
+                float worst = 0f;
+                float hx = RoomBuilder.HalfX, hz = RoomBuilder.HalfZ, hy = RoomBuilder.Height;
+                foreach (float tx in new[] { -8.25f, 0f, 8.25f })
+                    foreach (float tz in new[] { -5.6f, 0f, 5.6f })
+                        for (float yaw = 0f; yaw < 360f; yaw += 15f)
+                            for (float pitch = 20f; pitch <= 78f; pitch += 14.5f)
+                                foreach (float dist in new[] { 6f, 12f, 18f })
+                                {
+                                    var target = new Vector3(tx, 2.1f, tz);
+                                    var fwd = Quaternion.Euler(pitch, yaw, 0f) * Vector3.forward;
+                                    float d = Mathf.Min(dist, TableController.MaxDistanceInRoom(target, fwd));
+                                    Vector3 pos = target - fwd * d;
+                                    total++;
+                                    float beyond = Mathf.Max(Mathf.Abs(pos.x) - hx, Mathf.Abs(pos.z) - hz, pos.y - hy, -pos.y);
+                                    worst = Mathf.Max(worst, beyond);
+                                    if (beyond > 0f) outside++;
+                                }
+                Check("cámara de la mesa: siempre dentro de la habitación (paredes, techo y suelo)", outside == 0, $"({total} vistas, {outside} fuera, peor {worst:0.00})");
+                var farUp = Quaternion.Euler(78f, 0f, 0f) * Vector3.forward;
+                float limited = TableController.MaxDistanceInRoom(new Vector3(0f, 2.1f, 0f), farUp);
+                Check("cámara de la mesa: bajo el techo se acerca en vez de atravesarlo", limited < 18f && limited > 10f, $"({limited:0.0})");
+            }
+
             // 9) Guardado local y tacho de basura
             {
                 string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "cardboardpets_test_" + System.Guid.NewGuid().ToString("N"));
@@ -596,6 +824,33 @@ namespace CardboardPets.EditorTools
                           wasStanding && a2.CurrentMode == CreatureActor.Mode.Idle && u < 1.4f, $"(t={u:0.00})");
                     Check("mesa: queda de pie y se puede agarrar", Vector3.Dot(g2.transform.up, Vector3.up) > 0.999f && a2.CanBeGrabbed);
                     Object.DestroyImmediate(g2);
+
+                    // Un accesorio que cuelga por debajo del cuerpo también choca con el suelo al caer
+                    AccessoryStore.Restore(new List<AccessoryData>());
+                    var colgante = AccessoryStore.Add(Star(), "Colgante", null, 0.09f);
+                    var d3 = CreatureStore.Add(poly, null, 0.25f);
+                    d3.Accessories.Add(new PlacedAccessory { Data = colgante, Position = new Vector3(0f, -0.6f, -0.2f), Scale = Vector3.one * 2f });
+                    var g3 = new GameObject("FloorTestWithAccessory");
+                    var a3 = g3.AddComponent<CreatureActor>();
+                    a3.Init(d3, ctx, plain, plain, 0.5f);
+                    a3.SpawnAt(new Vector2(-7f, 5f), false);
+                    a3.Grab(1.4f);
+                    for (int i = 0; i < 30; i++) a3.Tick(1f / 60f);
+                    a3.FallToFloor(new Rect(-19f, -17f, 38f, 34f));
+                    int hulls = g3.GetComponentsInChildren<MeshCollider>().Length;
+                    float min3 = a3.LowestPointY;
+                    for (int i = 0; i < 500 && a3.CurrentMode == CreatureActor.Mode.FloorFall; i++)
+                    {
+                        a3.ApplyGravity(); Physics.Simulate(0.02f);
+                        a3.Tick(0.02f);
+                        min3 = Mathf.Min(min3, a3.LowestPointY);
+                    }
+                    Check("suelo: el accesorio tiene su propio collider además del cuerpo", hulls == 2, $"({hulls})");
+                    Check("suelo: con accesorio tampoco atraviesa el suelo y queda tendida",
+                          a3.CurrentMode == CreatureActor.Mode.FloorLying && min3 > -0.4f && a3.LowestPointY > -0.05f, $"(mín={min3:0.00}, final={a3.LowestPointY:0.00}, modo={a3.CurrentMode})");
+                    a3.AppearOnTable(new Vector2(0f, 0f));
+                    Check("mesa: al reaparecer se limpian los colliders del accesorio", g3.GetComponentsInChildren<MeshCollider>().Length == 0);
+                    Object.DestroyImmediate(g3);
                 }
                 finally
                 {

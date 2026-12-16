@@ -25,17 +25,20 @@ namespace CardboardPets.Painting
         const int PlaneBase = 4;        // 4 = XY, 5 = XZ, 6 = YZ (solo mover)
         const float Follow = 22f;       // rapidez del suavizado (1/s)
 
+        // Colores suaves y cálidos (a tono con el cartón), con un contorno oscuro que los separa de cualquier fondo.
         static readonly Color[] AxisColors =
         {
-            new Color(0.93f, 0.31f, 0.31f), new Color(0.55f, 0.86f, 0.33f), new Color(0.36f, 0.58f, 0.98f), new Color(0.96f, 0.96f, 0.96f)
+            new Color(0.96f, 0.38f, 0.38f), new Color(0.53f, 0.84f, 0.45f), new Color(0.39f, 0.63f, 0.98f), new Color(1f, 0.97f, 0.90f)
         };
+        static readonly Color OutlineColor = new Color(0.10f, 0.07f, 0.05f);
         static readonly int[] PlaneColor = { 2, 1, 0 };      // XY -> azul (Z), XZ -> verde (Y), YZ -> rojo (X)
-        static readonly Color Highlight = new Color(1f, 0.86f, 0.28f);
+        static readonly Color Highlight = new Color(1f, 0.85f, 0.30f);
 
         readonly Transform root;
         readonly Transform[] moveH = new Transform[7], rotH = new Transform[3], scaleH = new Transform[4];
         readonly Transform[] ringThick = new Transform[3];
         readonly Material[][] mats = new Material[3][];      // por herramienta: material de cada manija
+        readonly Material[][] outl = new Material[3][];      // y el de su contorno oscuro (se dibuja justo debajo)
         readonly Material wedgeMat;
         readonly Mesh wedgeMesh;
         readonly GameObject wedgeGo;
@@ -66,6 +69,9 @@ namespace CardboardPets.Painting
             mats[0] = NewMats(shader, 7);
             mats[1] = NewMats(shader, 3);
             mats[2] = NewMats(shader, 4);
+            outl[0] = NewOutlines(shader, 7);
+            outl[1] = NewOutlines(shader, 3);
+            outl[2] = NewOutlines(shader, 4);
             BuildMove();
             BuildRotate();
             BuildScale();
@@ -84,6 +90,13 @@ namespace CardboardPets.Painting
         {
             var m = new Material[n];
             for (int i = 0; i < n; i++) m[i] = new Material(sh) { color = AxisColors[ColorIndex(i)] };
+            return m;
+        }
+
+        static Material[] NewOutlines(Shader sh, int n)
+        {
+            var m = new Material[n];
+            for (int i = 0; i < n; i++) m[i] = new Material(sh) { color = new Color(OutlineColor.r, OutlineColor.g, OutlineColor.b, 0.6f), renderQueue = 4009 };
             return m;
         }
 
@@ -112,25 +125,41 @@ namespace CardboardPets.Painting
             return g;
         }
 
+        // Cada forma se crea dos veces: primero el contorno oscuro (un poco más grande) y encima el color.
+
+        static readonly Vector2[] ArrowHead =
+        {
+            new Vector2(0.105f, 0f), new Vector2(0.098f, 0.045f), new Vector2(0.065f, 0.12f), new Vector2(0.025f, 0.195f), new Vector2(0f, 0.215f)
+        };
+
+        static Vector2[] Grow(Vector2[] p, float by)
+        {
+            var r = new Vector2[p.Length];
+            for (int i = 0; i < p.Length; i++) r[i] = new Vector2(p[i].x + by, p[i].y + (i == p.Length - 1 ? by : 0f));
+            return r;
+        }
+
         void BuildMove()
         {
             for (int i = 0; i < 3; i++)
             {
                 var h = Group(root, "Move" + i); moveH[i] = h;
-                Scenery.Rod("Shaft", h, new Vector3(0f, 0.08f, 0f), new Vector3(0f, 0.78f, 0f), 0.026f, mats[0][i]);
-                Scenery.Lathe("Head", h, new Vector3(0f, 0.78f, 0f),
-                              new[] { new Vector2(0.095f, 0f), new Vector2(0.035f, 0.17f), new Vector2(0f, 0.25f) }, mats[0][i], 18);
-                Scenery.Lathe("HeadBase", h, new Vector3(0f, 0.78f, 0f),
-                              new[] { new Vector2(0f, 0f), new Vector2(0.095f, 0f) }, mats[0][i], 18);
+                Scenery.Rod("ShaftO", h, new Vector3(0f, 0.07f, 0f), new Vector3(0f, 0.80f, 0f), 0.046f, outl[0][i]);
+                Scenery.Lathe("HeadO", h, new Vector3(0f, 0.78f, 0f), Grow(ArrowHead, 0.022f), outl[0][i], 20);
+                Scenery.Rod("Shaft", h, new Vector3(0f, 0.08f, 0f), new Vector3(0f, 0.79f, 0f), 0.03f, mats[0][i]);
+                Scenery.Lathe("Head", h, new Vector3(0f, 0.78f, 0f), ArrowHead, mats[0][i], 20);
+                Scenery.Lathe("HeadBase", h, new Vector3(0f, 0.78f, 0f), new[] { new Vector2(0f, 0f), new Vector2(0.105f, 0f) }, mats[0][i], 20);
             }
             moveH[Center] = Group(root, "MoveCenter");
-            Scenery.Sphere("Ball", moveH[Center], Vector3.zero, Vector3.one * 0.13f, mats[0][Center]);
+            Scenery.Sphere("BallO", moveH[Center], Vector3.zero, Vector3.one * 0.205f, outl[0][Center]);
+            Scenery.Sphere("Ball", moveH[Center], Vector3.zero, Vector3.one * 0.15f, mats[0][Center]);
 
             // Cuadros de plano (se dibujan en el plano XZ local del grupo y se giran al plano que representan).
             for (int i = 0; i < 3; i++)
             {
                 var h = Group(root, "MovePlane" + i); moveH[PlaneBase + i] = h;
-                Scenery.Box("Square", h, new Vector3(0.42f, 0f, 0.42f), new Vector3(0.26f, 0.006f, 0.26f), mats[0][PlaneBase + i]);
+                Scenery.Box("SquareO", h, new Vector3(0.42f, 0f, 0.42f), new Vector3(0.31f, 0.004f, 0.31f), outl[0][PlaneBase + i]);
+                Scenery.Box("Square", h, new Vector3(0.42f, 0f, 0.42f), new Vector3(0.25f, 0.006f, 0.25f), mats[0][PlaneBase + i]);
             }
             moveH[PlaneBase + 0].rotation = Quaternion.Euler(-90f, 0f, 0f);      // XY
             moveH[PlaneBase + 1].rotation = Quaternion.identity;                  // XZ
@@ -142,8 +171,9 @@ namespace CardboardPets.Painting
             for (int i = 0; i < 3; i++)
             {
                 var h = Group(root, "Rot" + i); rotH[i] = h;
-                MakeRing(h, "Ring", 0.016f, mats[1][i]);
-                ringThick[i] = MakeRing(h, "RingThick", 0.034f, mats[1][i]);
+                MakeRing(h, "RingO", 0.034f, outl[1][i]);
+                MakeRing(h, "Ring", 0.019f, mats[1][i]);
+                ringThick[i] = MakeRing(h, "RingThick", 0.036f, mats[1][i]);
                 ringThick[i].gameObject.SetActive(false);
             }
         }
@@ -152,7 +182,7 @@ namespace CardboardPets.Painting
         {
             var go = new GameObject(name);
             go.transform.SetParent(parent, false);
-            go.AddComponent<MeshFilter>().sharedMesh = Torus(0.9f, tube, 72, 8);
+            go.AddComponent<MeshFilter>().sharedMesh = Torus(0.9f, tube, 72, 10);
             go.AddComponent<MeshRenderer>().sharedMaterial = mat;
             return go.transform;
         }
@@ -162,11 +192,14 @@ namespace CardboardPets.Painting
             for (int i = 0; i < 3; i++)
             {
                 var h = Group(root, "Scale" + i); scaleH[i] = h;
-                Scenery.Rod("Stem", h, new Vector3(0f, 0.08f, 0f), new Vector3(0f, 0.86f, 0f), 0.024f, mats[2][i]);
-                Scenery.Box("Cube", h, new Vector3(0f, 0.92f, 0f), Vector3.one * 0.12f, mats[2][i]);
+                Scenery.Rod("StemO", h, new Vector3(0f, 0.07f, 0f), new Vector3(0f, 0.88f, 0f), 0.044f, outl[2][i]);
+                Scenery.Box("CubeO", h, new Vector3(0f, 0.93f, 0f), Vector3.one * 0.185f, outl[2][i]);
+                Scenery.Rod("Stem", h, new Vector3(0f, 0.08f, 0f), new Vector3(0f, 0.87f, 0f), 0.028f, mats[2][i]);
+                Scenery.Box("Cube", h, new Vector3(0f, 0.93f, 0f), Vector3.one * 0.135f, mats[2][i]);
             }
             scaleH[Center] = Group(root, "ScaleCenter");
-            Scenery.Box("Cube", scaleH[Center], Vector3.zero, Vector3.one * 0.16f, mats[2][Center]);
+            Scenery.Box("CubeO", scaleH[Center], Vector3.zero, Vector3.one * 0.235f, outl[2][Center]);
+            Scenery.Box("Cube", scaleH[Center], Vector3.zero, Vector3.one * 0.175f, mats[2][Center]);
         }
 
         static Mesh Torus(float R, float r, int segs, int sides)
@@ -332,6 +365,7 @@ namespace CardboardPets.Painting
                 float a = i < 3 ? 0.18f + 0.78f * fade[i] : (i >= PlaneBase ? 0.55f : 0.95f);
                 if (i == hot) a = 1f;
                 m[i].color = new Color(c.r, c.g, c.b, a);
+                outl[(int)tool][i].color = new Color(OutlineColor.r, OutlineColor.g, OutlineColor.b, 0.62f * a);
 
                 if (tool == Tool.Rotate) { if (ringThick[i] != null) ringThick[i].gameObject.SetActive(i == hot); }
                 else if (group[i] != null && i < 3) group[i].localScale = i == hot ? new Vector3(1.4f, 1f, 1.4f) : Vector3.one;

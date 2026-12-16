@@ -13,7 +13,7 @@ namespace CardboardPets.Painting
     /// </summary>
     public class PaintController : MonoBehaviour
     {
-        enum Tool { Brush, Eraser }
+        enum Tool { Brush, Eraser, Picker }
         enum Tab { Paint, Accessories }
 
         [Header("Pieza")]
@@ -53,6 +53,7 @@ namespace CardboardPets.Painting
         Vector2 lastPx;
 
         float yaw, pitch = 4f, dist = 9.5f;
+        Vector2 pan;                                      // desplazamiento libre de la vista (derecha / arriba de la cámara)
         Rect panelRect;
         Vector2 panelScroll;
         string lastExport = "";
@@ -96,6 +97,12 @@ namespace CardboardPets.Painting
             basePixels = baseTex.GetPixels32();
             Destroy(baseTex);
 
+            PrepareExistingPaint();
+            if (ActiveWork.IsAccessory && AccessoryDraft.Editing != null)
+                accessoryName = AccessoryDraft.Editing.Name == AccessoryStore.DefaultName ? "" : AccessoryDraft.Editing.Name;
+            // Editando una criatura: sus accesorios pasan al editor (una sola vez; después ya viven en memoria).
+            if (EditSession.Active && !ActiveWork.IsAccessory && EditSession.ConsumeInit()) EditSession.LoadPlaced(creatureSize);
+
             plainMat = CardboardTextures.LitMaterial(CardboardTextures.CreateFace(512, 11));
             edgeMat = CardboardTextures.LitMaterial(CardboardTextures.CreateEdge());
 
@@ -105,6 +112,40 @@ namespace CardboardPets.Painting
 
             sampleIndex = ActiveWork.HasShape ? 0 : 3;
             LoadShape(sampleIndex);
+        }
+
+        /// <summary>
+        /// Si se repinta algo que ya existe (una criatura de la mesa o un accesorio de la bandeja) y no se guardó su capa de
+        /// pintura, se reconstruye a partir de su cara. Así se puede borrar y retocar como cualquier otra pintura.
+        /// </summary>
+        void PrepareExistingPaint()
+        {
+            Texture2D face = null;
+            bool need = false;
+            if (ActiveWork.IsAccessory)
+            {
+                var ed = AccessoryDraft.Editing;
+                if (ed != null && ed.Face != null && AccessoryDraft.Layer == null) { face = ed.Face; need = true; }
+            }
+            else if (EditSession.Active && EditSession.Editing.Face != null && PaintStore.Layer == null)
+            {
+                face = EditSession.Editing.Face;
+                need = true;
+            }
+            if (!need) return;
+
+            var layer = PaintCanvas.ExtractLayer(ResampleFace(face, canvasSize), basePixels);
+            ActiveWork.SavePaint(layer, canvasSize, face);
+        }
+
+        static Color32[] ResampleFace(Texture2D face, int size)
+        {
+            if (face.width == size && face.height == size && face.isReadable) return face.GetPixels32();
+            var px = new Color32[size * size];
+            for (int y = 0; y < size; y++)
+                for (int x = 0; x < size; x++)
+                    px[y * size + x] = face.GetPixelBilinear((x + 0.5f) / size, (y + 0.5f) / size);
+            return px;
         }
 
         LineRenderer MakeRing()
@@ -168,6 +209,7 @@ namespace CardboardPets.Painting
             if (accessories != null) accessories.Dispose();
             accessories = new AccessoryEditor(cam, creature.transform, creatureSize, sourceBounds.height, Thickness);
             accessories.BeforeLeave = SaveToStore;
+            accessories.EditRequested = BeginEditAccessory;
             if (tab == Tab.Accessories) accessories.Enter(yaw, pitch, dist);
         }
 
@@ -249,7 +291,24 @@ namespace CardboardPets.Painting
             bool canPaint = onPlane && BrushTouchesPiece(pt);
             UpdateRing(canPaint, pt);
 
-            if (!overUi && Input.GetMouseButtonDown(0))
+            // Mientras se arrastra el selector de color no se pinta (y al revés: pintando, la rueda no responde).
+            if (wheel.Dragging)
+            {
+                if (strokeOpen) { canvas.EndStroke(); strokeOpen = false; }
+                holding = false;
+                hasLast = false;
+            }
+            wheel.Locked = holding;
+
+            // Gotero: con Ctrl apretado (o con la herramienta, tecla I). Toma el color pintado bajo el cursor.
+            bool ctrlHeld = Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl);
+            bool picking = !overUi && Input.GetMouseButtonDown(0) && (tool == Tool.Picker || ctrlHeld);
+            if (picking)
+            {
+                if (onPlane && PolygonUtils.DistanceToPolygon(source, pt) <= 1e-4f) PickColorAt(pt);
+                if (tool == Tool.Picker) tool = Tool.Brush;
+            }
+            else if (!overUi && !wheel.Dragging && Input.GetMouseButtonDown(0) && tool != Tool.Picker)
             {
                 holding = true;
                 hasLast = false;
@@ -283,6 +342,16 @@ namespace CardboardPets.Painting
             canvas.Apply();
         }
 
+        /// <summary>Gotero: el color de la pintura bajo el cursor (si ahí hay cartón sin pintar, el color del cartón).</summary>
+        void PickColorAt(Vector3 pt)
+        {
+            Vector2 px = ToPixel(pt);
+            int x = Mathf.Clamp((int)px.x, 0, canvas.Size - 1), y = Mathf.Clamp((int)px.y, 0, canvas.Size - 1);
+            Color32 paint = canvas.PixelAt(x, y);
+            Color32 c = paint.a > 8 ? paint : canvas.FinalAt(x, y);
+            wheel.SetColor(new Color32(c.r, c.g, c.b, 255));
+        }
+
         void DoStamp(Vector2 from, Vector2 to)
         {
             bool erase = tool == Tool.Eraser;
@@ -293,9 +362,10 @@ namespace CardboardPets.Painting
         {
             if (Input.GetKeyDown(KeyCode.B)) tool = Tool.Brush;
             if (Input.GetKeyDown(KeyCode.E)) tool = Tool.Eraser;
+            if (Input.GetKeyDown(KeyCode.I)) tool = Tool.Picker;
             if (Input.GetKeyDown(KeyCode.LeftBracket)) radiusWorld = Mathf.Max(0.02f, radiusWorld * 0.8f);
             if (Input.GetKeyDown(KeyCode.RightBracket)) radiusWorld = Mathf.Min(0.6f, radiusWorld * 1.25f);
-            if (Input.GetKeyDown(KeyCode.F)) { yaw = 0f; pitch = 4f; dist = 9.5f; }
+            if (Input.GetKeyDown(KeyCode.F)) { yaw = 0f; pitch = 4f; dist = 9.5f; pan = Vector2.zero; }
 
             bool ctrl = Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl);
             if (ctrl && Input.GetKeyDown(KeyCode.Z)) canvas.Undo();
@@ -306,13 +376,25 @@ namespace CardboardPets.Painting
         {
             if (Input.GetMouseButton(1) && !PointerOverPanel())
             {
-                yaw = Mathf.Clamp(yaw + Input.GetAxis("Mouse X") * 3f, -70f, 70f);
-                pitch = Mathf.Clamp(pitch - Input.GetAxis("Mouse Y") * 3f, -45f, 60f);
+                if (!(Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift)))      // con Mayús es desplazar, no orbitar
+                    yaw = Mathf.Clamp(yaw + Input.GetAxis("Mouse X") * 3f, -70f, 70f);
+                if (!(Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift)))
+                    pitch = Mathf.Clamp(pitch - Input.GetAxis("Mouse Y") * 3f, -45f, 60f);
             }
             if (!PointerOverPanel()) dist = Mathf.Clamp(dist - Input.mouseScrollDelta.y * 0.6f, 4f, 16f);
 
+            // Mover la criatura libremente: botón central + arrastrar (o Mayús + clic derecho + arrastrar).
+            bool shift = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
+            if (!PointerOverPanel() && (Input.GetMouseButton(2) || (shift && Input.GetMouseButton(1))))
+            {
+                float k = dist * 0.0021f;                                  // más lejos, más rápido (sigue al cursor)
+                pan.x = Mathf.Clamp(pan.x - Input.GetAxis("Mouse X") * k * 4f, -9f, 9f);
+                pan.y = Mathf.Clamp(pan.y - Input.GetAxis("Mouse Y") * k * 4f, -9f, 9f);
+            }
+
             Vector3 target = new Vector3(0f, sourceBounds.height * 0.5f, 0f);
             Quaternion rot = Quaternion.Euler(pitch, yaw, 0f);
+            target += rot * new Vector3(pan.x, pan.y, 0f);
             Vector3 pos = target - rot * Vector3.forward * dist;
             pos -= rot * Vector3.right * (1.7f * UiTheme.PanelOpenAmount);    // a la derecha del panel; centrada si el panel está plegado
             cam.transform.SetPositionAndRotation(pos, rot);
@@ -364,6 +446,7 @@ namespace CardboardPets.Painting
             GUILayout.BeginHorizontal();
             if (GUILayout.Toggle(tool == Tool.Brush, "Pincel (B)", GUI.skin.button)) tool = Tool.Brush;
             if (GUILayout.Toggle(tool == Tool.Eraser, "Borrador (E)", GUI.skin.button)) tool = Tool.Eraser;
+            if (GUILayout.Toggle(tool == Tool.Picker, "Gotero (I)", GUI.skin.button)) tool = Tool.Picker;
             GUILayout.EndHorizontal();
 
             GUILayout.Space(4);
@@ -410,7 +493,7 @@ namespace CardboardPets.Painting
             }
 
             GUILayout.Space(4);
-            GUILayout.Label("Click izq: pintar · Click der + arrastrar: orbitar · Rueda: zoom · F: vista frontal");
+            GUILayout.Label("Click izq: pintar · Ctrl + click (o Gotero): copiar un color · Click der + arrastrar: orbitar · Click central (o Mayús + click der) + arrastrar: mover la criatura · Rueda: zoom · F: vista inicial");
             if (!string.IsNullOrEmpty(status)) GUILayout.Label(status);
             if (!string.IsNullOrEmpty(lastExport)) GUILayout.Label("Exportado: " + lastExport);
 
@@ -422,16 +505,30 @@ namespace CardboardPets.Painting
             if (ActiveWork.IsAccessory)
             {
                 // Fabricando un accesorio: se le pone nombre y se guarda en la bandeja.
-                GUILayout.Label("Nombre del accesorio", UiTheme.Heading);
+                GUILayout.Label(AccessoryDraft.Editing != null ? "Repintando un accesorio" : "Nombre del accesorio", UiTheme.Heading);
                 // Empieza vacío; si se deja así, el accesorio se llama "Accesorio".
                 accessoryName = UiTheme.NameFieldLayout(accessoryName, "Ponle un nombre…", 20, "accessoryName");
-                if (GUILayout.Button("Guardar accesorio  ▶", GUILayout.Height(34))) SaveAccessory();
-                if (GUILayout.Button("◀  Volver")) { SaveToStore(); SceneManager.LoadScene(SceneNames.Extrusion); }
+                if (AccessoryDraft.Editing != null)
+                {
+                    GUILayout.Label("Los cambios se ven en todas las criaturas que lo llevan.", UiTheme.Hint);
+                    if (GUILayout.Button("Guardar cambios  ▶", GUILayout.Height(34))) SaveAccessory();
+                    if (GUILayout.Button("◀  Cancelar y volver")) CancelAccessoryEdit();
+                }
+                else
+                {
+                    if (GUILayout.Button("Guardar accesorio  ▶", GUILayout.Height(34))) SaveAccessory();
+                    if (GUILayout.Button("◀  Volver")) { SaveToStore(); SceneManager.LoadScene(SceneNames.Extrusion); }
+                }
             }
             else
             {
-                if (GUILayout.Button("Siguiente  ▶", GUILayout.Height(34))) StartPreview();
-                if (GUILayout.Button("◀  Volver")) { SaveToStore(); accessories.SyncAll(); SceneManager.LoadScene(SceneNames.Extrusion); }
+                if (GUILayout.Button(EditSession.Active ? "Guardar cambios  ▶" : "Siguiente  ▶", GUILayout.Height(34))) StartPreview();
+                if (EditSession.Active)
+                {
+                    // Editando una criatura de la mesa: volver cancela los cambios.
+                    if (GUILayout.Button("◀  Cancelar y volver a la mesa")) CancelEdit();
+                }
+                else if (GUILayout.Button("◀  Volver")) { SaveToStore(); accessories.SyncAll(); SceneManager.LoadScene(SceneNames.Extrusion); }
             }
 
             GUILayout.EndScrollView();
@@ -451,6 +548,23 @@ namespace CardboardPets.Painting
 
         string accessoryName = "";
 
+        /// <summary>Desde la bandeja: repintar un accesorio que ya existe (abre la misma pantalla que para uno nuevo).</summary>
+        void BeginEditAccessory(AccessoryData d)
+        {
+            accessories.SyncAll();
+            SaveToStore();                                       // la pintura de la criatura queda en su puente...
+            skipSaveOnLeave = true;                              // ...y al salir no se guarda por encima del accesorio
+            AccessoryDraft.BeginEdit(d);
+            SceneManager.LoadScene(SceneNames.Personalizar);
+        }
+
+        void CancelAccessoryEdit()
+        {
+            skipSaveOnLeave = true;
+            AccessoryDraft.Clear();
+            SceneManager.LoadScene(SceneNames.Personalizar);
+        }
+
         /// <summary>Guarda el accesorio pintado en la bandeja y vuelve a personalizar la criatura.</summary>
         void SaveAccessory()
         {
@@ -459,7 +573,8 @@ namespace CardboardPets.Painting
             SaveToStore();
             var face = Instantiate(canvas.Texture);
             face.name = "AccessoryFace";
-            AccessoryStore.Add(source, accessoryName, face, AccessoryDraft.Thickness);
+            if (AccessoryDraft.Editing != null) AccessoryStore.Update(AccessoryDraft.Editing, accessoryName, face, AccessoryDraft.Thickness);
+            else AccessoryStore.Add(source, accessoryName, face, AccessoryDraft.Thickness);
             AccessoryDraft.Clear();
             skipSaveOnLeave = true;
             SaveSystem.Save();
@@ -475,7 +590,8 @@ namespace CardboardPets.Painting
             accessories.Exit();
             previewing = true;
             previewT = 0f;
-            creatureName = "";                                   // el campo de nombre empieza vacío
+            // El campo de nombre empieza vacío (al editar, con el nombre que ya tenía, salvo el genérico).
+            creatureName = EditSession.Active && EditSession.Editing.Name != CreatureStore.DefaultName ? EditSession.Editing.Name : "";
             focusName = true;                                    // y listo para escribir
             if (previewShadow == null) previewShadow = BlobShadow.Create("PreviewShadow");
             previewShadow.SetActive(true);
@@ -517,15 +633,40 @@ namespace CardboardPets.Painting
             if (focusName && Event.current.type == EventType.Repaint) { GUI.FocusControl("creatureName"); focusName = false; }
 
             if (GUI.Button(new Rect(20, h - 70, 210, 48), "◀  Volver")) EndPreview();
-            if (GUI.Button(new Rect(w - 250, h - 70, 230, 48), "Llevar a la mesa  ▶")) BringToTable();
+            if (GUI.Button(new Rect(w - 250, h - 70, 230, 48), EditSession.Active ? "Devolver a la mesa  ▶" : "Llevar a la mesa  ▶")) BringToTable();
+        }
+
+        /// <summary>Descarta los cambios de la criatura que se estaba editando y vuelve a la mesa.</summary>
+        void CancelEdit()
+        {
+            skipSaveOnLeave = true;
+            EditSession.End();
+            SceneManager.LoadScene(SceneNames.Mesa);
+        }
+
+        /// <summary>Guarda los cambios sobre la misma criatura (conserva su nombre, posición y lugar en la mesa).</summary>
+        void ApplyEdit()
+        {
+            accessories.SyncAll();
+            var face = Instantiate(canvas.Texture);
+            face.name = "CreatureFace";
+            EditSession.Apply(creatureName, face, canvas.Layer, canvas.Size, AccessoryStore.Placed, creatureSize);
+            skipSaveOnLeave = true;                              // la pintura ya quedó en la criatura: no debe quedar suelta en el puente
+            EditSession.End();
+            SaveSystem.Save();
+            SceneManager.LoadScene(SceneNames.Mesa);
         }
 
         void BringToTable()
         {
+            if (EditSession.Active) { ApplyEdit(); return; }
+
             var normalized = PolygonUtils.NormalizeToBase(source, CreatureStore.StandardSize);
             var face = Instantiate(canvas.Texture);
             face.name = "CreatureFace";
             var data = CreatureStore.Add(normalized, face, Viewer.ExtrusionViewer.DefaultThickness, creatureName);
+            data.PaintLayer = (Color32[])canvas.Layer.Clone();          // para poder editarla después
+            data.PaintLayerSize = canvas.Size;
 
             // Los accesorios viajan a la mesa; la criatura de la mesa mide StandardSize y esta, creatureSize.
             accessories.SyncAll();

@@ -15,6 +15,7 @@ namespace CardboardPets.Core
         public Texture2D Face;               // pintura del frente (null = cartón liso)
         public Texture2D Thumb;              // miniatura para la bandeja
         public Material FaceMaterial;        // material con la pintura (se crea al usarlo)
+        public int Revision;                 // cuántas veces se repintó (nombra el archivo del guardado)
     }
 
     /// <summary>Un accesorio pegado sobre una criatura: qué pieza es y su posición/giro/escala en el espacio de la criatura.</summary>
@@ -75,6 +76,49 @@ namespace CardboardPets.Core
         }
 
         public static void ClearPlaced() => placed.Clear();
+
+        /// <summary>
+        /// Cambia la pintura (y el nombre) de un accesorio ya hecho. Como el dato es compartido, todas las criaturas
+        /// que lo llevan se actualizan solas la próxima vez que se muestren.
+        /// </summary>
+        public static void Update(AccessoryData d, string name, Texture2D newFace, float thickness)
+        {
+            d.Name = string.IsNullOrWhiteSpace(name) ? DefaultName : name.Trim();
+            if (d.Face != null && d.Face != newFace) Scenery.Kill(d.Face);
+            if (d.FaceMaterial != null) { Scenery.Kill(d.FaceMaterial); d.FaceMaterial = null; }
+            d.Face = newFace;
+            d.Thickness = thickness;
+            d.Revision++;
+            if (d.Thumb != null) Scenery.Kill(d.Thumb);
+            d.Thumb = AccessoryThumb.Build(d);
+        }
+
+        public static bool InLibrary(AccessoryData d) => library.Contains(d);
+
+        /// <summary>
+        /// Quita un accesorio de la bandeja. Los que ya están pegados a una criatura (la de la mesa o la que se
+        /// personaliza) siguen ahí: solo deja de poder pegarse en criaturas nuevas.
+        /// </summary>
+        public static bool RemoveFromLibrary(AccessoryData d)
+        {
+            if (d == null || !library.Remove(d)) return false;
+            if (d.Thumb != null) { Scenery.Kill(d.Thumb); d.Thumb = null; }
+            if (!IsInUse(d))
+            {
+                if (d.Face != null) { Scenery.Kill(d.Face); d.Face = null; }
+                if (d.FaceMaterial != null) { Scenery.Kill(d.FaceMaterial); d.FaceMaterial = null; }
+            }
+            return true;
+        }
+
+        /// <summary>¿Hay alguna criatura (en la mesa o en personalización) que lleve este accesorio?</summary>
+        public static bool IsInUse(AccessoryData d)
+        {
+            foreach (var p in placed) if (p.Data == d) return true;
+            foreach (var c in CreatureStore.All)
+                foreach (var p in c.Accessories) if (p.Data == d) return true;
+            return false;
+        }
     }
 
     /// <summary>
@@ -87,6 +131,18 @@ namespace CardboardPets.Core
         public static List<Vector2> Polygon { get; private set; }
         public static bool HasShape => Polygon != null && Polygon.Count >= 3;
         public static float Thickness = AccessoryData.DefaultThickness;     // relativo a la dimensión mayor
+
+        /// <summary>El accesorio de la bandeja que se está repintando (null = se fabrica uno nuevo).</summary>
+        public static AccessoryData Editing { get; private set; }
+
+        /// <summary>Empieza a repintar un accesorio que ya existe: misma forma y grosor, con su pintura actual.</summary>
+        public static void BeginEdit(AccessoryData d)
+        {
+            Clear();
+            Begin(d.Polygon);
+            Thickness = d.Thickness;
+            Editing = d;
+        }
 
         public static Color32[] Layer { get; private set; }
         public static int Size { get; private set; }
@@ -113,6 +169,7 @@ namespace CardboardPets.Core
         public static void Clear()
         {
             Active = false;
+            Editing = null;
             Polygon = null;
             Layer = null;
             Size = 0;

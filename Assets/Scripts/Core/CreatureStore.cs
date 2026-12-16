@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.IO;
 using UnityEngine;
 
 namespace CardboardPets.Core
@@ -14,6 +15,28 @@ namespace CardboardPets.Core
         public bool HasPosition;         // false = recién llegada del taller (aparece en el centro con humo)
         public Vector3 Position;
         public List<PlacedAccessory> Accessories = new List<PlacedAccessory>();   // en el espacio de la criatura (tamaño StandardSize)
+
+        // Para poder editarla: la capa de pintura (sin el cartón) y cuántas veces se editó (nombra los archivos del guardado).
+        public int Revision;
+        public Color32[] PaintLayer;     // en memoria mientras se acaba de crear o editar; si no, se lee de LayerPath
+        public int PaintLayerSize;
+        public string LayerPath;         // PNG de la capa en el guardado ("" / null = no hay)
+
+        /// <summary>La capa de pintura editable, o null si no se guardó (criaturas de partidas viejas o de prueba).</summary>
+        public Color32[] LoadLayer(out int size)
+        {
+            size = 0;
+            if (PaintLayer != null) { size = PaintLayerSize; return PaintLayer; }
+            if (string.IsNullOrEmpty(LayerPath) || !File.Exists(LayerPath)) return null;
+            var tex = new Texture2D(2, 2, TextureFormat.RGBA32, false);
+            try
+            {
+                if (!tex.LoadImage(File.ReadAllBytes(LayerPath))) return null;
+                size = tex.width;
+                return tex.GetPixels32();
+            }
+            finally { if (Application.isPlaying) Object.Destroy(tex); else Object.DestroyImmediate(tex); }
+        }
     }
 
     /// <summary>Colección de criaturas finalizadas que vive entre escenas.</summary>

@@ -25,6 +25,9 @@ namespace CardboardPets.Painting
         /// <summary>Se llama justo antes de salir a otra escena (para guardar la pintura, etc.).</summary>
         public Action BeforeLeave;
 
+        /// <summary>Se llama al pedir repintar un accesorio (de la bandeja o ya pegado); la pantalla de pintura se encarga.</summary>
+        public Action<AccessoryData> EditRequested;
+
         readonly Camera cam;
         readonly Transform body;
         readonly float creatureSize, bodyHeight, bodyThickness;
@@ -35,8 +38,22 @@ namespace CardboardPets.Painting
         Vector3 focus;
         bool focusInit;
 
+        Vector2 pan;                             // desplazamiento libre de la vista (derecha / arriba de la cámara)
+
+        // deshacer / rehacer: fotos de la lista de accesorios pegados antes de cada cambio
+        struct PlacedState { public AccessoryData Data; public Vector3 Pos; public Quaternion Rot; public Vector3 Scale; }
+        readonly List<PlacedState[]> undo = new List<PlacedState[]>();
+        readonly List<PlacedState[]> redo = new List<PlacedState[]>();
+        const int MaxUndo = 40;
+        PlacedState[] gestureStart;              // foto al empezar un arrastre (mover / gizmo)
+        bool wasGizmoDrag;
+        public bool CanUndo => undo.Count > 0;
+        public bool CanRedo => redo.Count > 0;
+
         // bandeja
         bool trayOpen = true;
+        AccessoryData trayChoice;                // accesorio elegido en la bandeja (clic): queda seleccionado hasta añadirlo o borrarlo
+        float confirmDeleteUntil;                // el borrado de la bandeja pide confirmar con un segundo clic
         AccessoryData dragData;                  // accesorio que se arrastra desde la bandeja
         Vector2 dragStartMouse;
         bool dragMoved;
@@ -72,8 +89,65 @@ namespace CardboardPets.Painting
         {
             foreach (var it in items) if (it != null) Scenery.Kill(it.gameObject);
             items.Clear();
-            Selected = null;
+            Select(null);
             foreach (var p in AccessoryStore.Placed) Spawn(p);
+        }
+
+        // ------------------------------------------------------------------ Deshacer / rehacer
+
+        PlacedState[] Capture()
+        {
+            SyncAll();
+            var s = new PlacedState[AccessoryStore.Placed.Count];
+            for (int i = 0; i < s.Length; i++)
+            {
+                var p = AccessoryStore.Placed[i];
+                s[i] = new PlacedState { Data = p.Data, Pos = p.Position, Rot = p.Rotation, Scale = p.Scale };
+            }
+            return s;
+        }
+
+        static bool SameState(PlacedState[] a, PlacedState[] b)
+        {
+            if (a.Length != b.Length) return false;
+            for (int i = 0; i < a.Length; i++)
+                if (a[i].Data != b[i].Data || (a[i].Pos - b[i].Pos).sqrMagnitude > 1e-8f ||
+                    (a[i].Scale - b[i].Scale).sqrMagnitude > 1e-8f || Quaternion.Angle(a[i].Rot, b[i].Rot) > 0.01f) return false;
+            return true;
+        }
+
+        /// <summary>Guarda la foto previa para poder deshacer (y descarta lo que había por rehacer).</summary>
+        void PushUndo(PlacedState[] before)
+        {
+            undo.Add(before);
+            if (undo.Count > MaxUndo) undo.RemoveAt(0);
+            redo.Clear();
+        }
+
+        void Restore(PlacedState[] state)
+        {
+            AccessoryStore.Placed.Clear();
+            foreach (var s in state)
+                AccessoryStore.Placed.Add(new PlacedAccessory { Data = s.Data, Position = s.Pos, Rotation = s.Rot, Scale = s.Scale });
+            Rebuild();
+        }
+
+        public void Undo()
+        {
+            if (undo.Count == 0) return;
+            redo.Add(Capture());
+            var s = undo[undo.Count - 1];
+            undo.RemoveAt(undo.Count - 1);
+            Restore(s);
+        }
+
+        public void Redo()
+        {
+            if (redo.Count == 0) return;
+            undo.Add(Capture());
+            var s = redo[redo.Count - 1];
+            redo.RemoveAt(redo.Count - 1);
+            Restore(s);
         }
 
         AccessoryInstance Spawn(PlacedAccessory p)
@@ -87,6 +161,7 @@ namespace CardboardPets.Painting
         /// <summary>Pega un accesorio de la bandeja en un punto de la criatura (null = centro, delante).</summary>
         public AccessoryInstance Place(AccessoryData d, Vector3? facePoint, bool onBack)
         {
+            PushUndo(Capture());
             float k = creatureSize / 3f;
             float sign = onBack ? 1f : -1f;
             float stack = 0.012f * k * items.Count;                    // evita caras en el mismo plano
@@ -109,6 +184,7 @@ namespace CardboardPets.Painting
         public void DeleteSelected()
         {
             if (Selected == null) return;
+            PushUndo(Capture());
             AccessoryStore.Placed.Remove(Selected.Placed);
             items.Remove(Selected);
             Scenery.Kill(Selected.gameObject);
@@ -118,7 +194,7 @@ namespace CardboardPets.Painting
         public void DuplicateSelected()
         {
             if (Selected == null) return;
-            Selected.Sync();
+            PushUndo(Capture());
             var c = Selected.Placed.Clone();
             c.Position += new Vector3(0.25f, -0.25f, 0f) * (creatureSize / 3f);
             AccessoryStore.Placed.Add(c);
@@ -139,6 +215,7 @@ namespace CardboardPets.Painting
         public void Enter(float fromYaw, float fromPitch, float fromDist)
         {
             yaw = fromYaw; pitch = fromPitch; dist = Mathf.Clamp(fromDist, 2f, 20f);
+            pan = Vector2.zero;
             focusInit = false;
         }
 
@@ -160,13 +237,26 @@ namespace CardboardPets.Painting
             HandleShortcuts();
             TickTrayDrag(overUi, up);
 
+            // Al empezar a arrastrar con un gizmo se toma una foto; si al terminar algo cambió, queda para deshacer.
             bool used = Gizmo.Tick(cam, Input.mousePosition, down && dragData == null, held, up, Selected != null && dragData == null);
+            if (!wasGizmoDrag && Gizmo.Dragging) gestureStart = Capture();     // el objeto aún no se movió en este cuadro
             if (Selected != null && Gizmo.Dragging) Selected.Sync();
+            if (wasGizmoDrag && !Gizmo.Dragging) CommitGesture();
+            wasGizmoDrag = Gizmo.Dragging;
 
             if (down && !used && dragData == null) PickAccessory();
             TickBodyDrag(held, up, dt);
 
             UpdateCamera(overUi, dt);
+        }
+
+        /// <summary>Termina un arrastre: si algo cambió respecto de la foto inicial, se puede deshacer.</summary>
+        void CommitGesture()
+        {
+            if (gestureStart == null) return;
+            var before = gestureStart;
+            gestureStart = null;
+            if (!SameState(before, Capture())) PushUndo(before);
         }
 
         void HandleShortcuts()
@@ -178,6 +268,8 @@ namespace CardboardPets.Painting
             if (Input.GetKeyDown(KeyCode.Escape)) Select(null);
             bool ctrl = Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl);
             if (ctrl && Input.GetKeyDown(KeyCode.D)) DuplicateSelected();
+            if (ctrl && Input.GetKeyDown(KeyCode.Z)) Undo();
+            if (ctrl && Input.GetKeyDown(KeyCode.Y)) Redo();
         }
 
         // ---- arrastrar desde la bandeja hasta la criatura
@@ -188,7 +280,7 @@ namespace CardboardPets.Painting
             if (!dragMoved && Vector2.Distance(Input.mousePosition, dragStartMouse) > 6f) dragMoved = true;
             if (!up) return;
 
-            if (!dragMoved) AddFromLibrary(dragData);                           // un clic: se pega en el centro
+            if (!dragMoved) { trayChoice = dragData; confirmDeleteUntil = 0f; }   // un clic solo la elige: las opciones salen debajo
             else if (!overUi) DropFromTray(dragData, Input.mousePosition);      // soltado sobre el 3D
             dragData = null;
         }
@@ -227,13 +319,14 @@ namespace CardboardPets.Painting
                 bodyDragTarget = hit.transform.position;
                 bodyDragStartMouse = Input.mousePosition;
                 bodyDragMoved = false;
+                gestureStart = Capture();
             }
         }
 
         void TickBodyDrag(bool held, bool up, float dt)
         {
-            if (!bodyDrag || Selected == null || Gizmo.Dragging) { if (up) bodyDrag = false; return; }
-            if (up || !held) { bodyDrag = false; Selected?.Sync(); return; }
+            if (!bodyDrag || Selected == null || Gizmo.Dragging) { if (up) { bodyDrag = false; gestureStart = null; } return; }
+            if (up || !held) { bodyDrag = false; Selected?.Sync(); CommitGesture(); return; }
 
             if (!bodyDragMoved)
             {
@@ -258,12 +351,22 @@ namespace CardboardPets.Painting
 
         void UpdateCamera(bool overUi, float dt)
         {
-            if (Input.GetMouseButton(1) && !overUi)
+            bool shiftDown = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
+            if (Input.GetMouseButton(1) && !overUi && !shiftDown)
             {
                 yaw += Input.GetAxis("Mouse X") * 3f;
                 pitch = Mathf.Clamp(pitch - Input.GetAxis("Mouse Y") * 3f, -80f, 80f);
             }
             if (!overUi) dist = Mathf.Clamp(dist - Input.mouseScrollDelta.y * 0.6f, 2f, 20f);
+
+            // Mover la vista libremente: botón central + arrastrar (o Mayús + clic derecho + arrastrar).
+            bool shift = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
+            if (!overUi && (Input.GetMouseButton(2) || (shift && Input.GetMouseButton(1))))
+            {
+                float k = dist * 0.0021f * 4f;
+                pan.x = Mathf.Clamp(pan.x - Input.GetAxis("Mouse X") * k, -9f, 9f);
+                pan.y = Mathf.Clamp(pan.y - Input.GetAxis("Mouse Y") * k, -9f, 9f);
+            }
 
             // El foco sigue al accesorio seleccionado (o al cuerpo) con suavidad.
             Vector3 want = Selected != null ? Selected.transform.position : new Vector3(0f, bodyHeight * 0.5f, 0f);
@@ -271,7 +374,7 @@ namespace CardboardPets.Painting
             focus = Vector3.Lerp(focus, want, dt <= 0f ? 1f : 1f - Mathf.Exp(-9f * dt));
 
             Quaternion rot = Quaternion.Euler(pitch, yaw, 0f);
-            Vector3 pos = focus - rot * Vector3.forward * dist;
+            Vector3 pos = focus + rot * new Vector3(pan.x, pan.y, 0f) - rot * Vector3.forward * dist;
             pos -= rot * Vector3.right * (1.7f * dist / 9.5f * UiTheme.PanelOpenAmount);   // a la derecha del panel; centrado si está plegado
             cam.transform.SetPositionAndRotation(pos, rot);
         }
@@ -293,15 +396,25 @@ namespace CardboardPets.Painting
             GUILayout.EndHorizontal();
 
             GUILayout.Space(4);
+            GUILayout.BeginHorizontal();
+            GUI.enabled = CanUndo;
+            if (GUILayout.Button("↶  Deshacer (Ctrl+Z)")) Undo();
+            GUI.enabled = CanRedo;
+            if (GUILayout.Button("↷  Rehacer (Ctrl+Y)")) Redo();
+            GUI.enabled = true;
+            GUILayout.EndHorizontal();
+
+            GUILayout.Space(4);
             if (Selected != null)
             {
                 GUILayout.Label("Seleccionado: " + Selected.Placed.Data.Name);
                 GUILayout.BeginHorizontal();
                 if (GUILayout.Button("Duplicar (Ctrl+D)")) DuplicateSelected();
-                if (GUILayout.Button("Eliminar (Supr)")) DeleteSelected();
+                if (GUILayout.Button("Quitar de la criatura (Supr)")) DeleteSelected();
                 GUILayout.EndHorizontal();
+                if (GUILayout.Button("Repintar este accesorio")) EditRequested?.Invoke(Selected.Placed.Data);
             }
-            else GUILayout.Label("Haz clic sobre un accesorio para seleccionarlo; arrástralo para moverlo.", UiTheme.Hint);
+            else GUILayout.Label("Haz clic sobre un accesorio de la criatura para seleccionarlo; arrástralo para moverlo.", UiTheme.Hint);
 
             GUILayout.Space(6);
             if (GUILayout.Button("✂  Crear un accesorio nuevo  ▶", GUILayout.Height(30)))
@@ -312,7 +425,7 @@ namespace CardboardPets.Painting
             }
 
             GUILayout.Space(4);
-            GUILayout.Label("Clic derecho + arrastrar: orbitar · Rueda: zoom. La cámara se centra en el accesorio seleccionado.", UiTheme.Hint);
+            GUILayout.Label("Clic derecho + arrastrar: orbitar · Clic central (o Mayús + clic derecho) + arrastrar: mover la vista · Rueda: zoom. La cámara se centra en el accesorio seleccionado.", UiTheme.Hint);
         }
 
         void DrawTray()
@@ -337,7 +450,7 @@ namespace CardboardPets.Painting
                 {
                     var d = AccessoryStore.Library[j];
                     Rect r = GUILayoutUtility.GetRect(cell, cell, GUILayout.Width(cell), GUILayout.Height(cell));
-                    bool hot = r.Contains(e.mousePosition) || dragData == d;
+                    bool hot = r.Contains(e.mousePosition) || dragData == d || trayChoice == d;
                     GUI.Box(r, new GUIContent(d.Thumb, d.Name), hot ? UiTheme.SlotHot : UiTheme.Slot);
                     if (e.type == EventType.MouseDown && e.button == 0 && r.Contains(e.mousePosition))
                     {
@@ -349,7 +462,30 @@ namespace CardboardPets.Painting
                 }
                 GUILayout.EndHorizontal();
             }
-            GUILayout.Label("Arrastra un accesorio sobre la criatura (o haz clic para pegarlo al centro).", UiTheme.Hint);
+
+            // Un clic elige el accesorio; abajo salen las opciones.
+            if (trayChoice != null && !AccessoryStore.InLibrary(trayChoice)) trayChoice = null;
+            if (trayChoice == null)
+            {
+                GUILayout.Label("Haz clic en un accesorio para elegirlo (o arrástralo sobre la criatura).", UiTheme.Hint);
+                return;
+            }
+
+            GUILayout.Label("Elegido: " + trayChoice.Name, UiTheme.Heading);
+            if (GUILayout.Button("Añadir a la criatura", GUILayout.Height(28))) { AddFromLibrary(trayChoice); confirmDeleteUntil = 0f; }
+            if (GUILayout.Button("Repintar este accesorio")) EditRequested?.Invoke(trayChoice);
+            bool confirming = Time.unscaledTime < confirmDeleteUntil;
+            if (GUILayout.Button(confirming ? "¿Seguro? Haz clic otra vez para borrarlo" : "Eliminar de la bandeja"))
+            {
+                if (confirming)
+                {
+                    AccessoryStore.RemoveFromLibrary(trayChoice);
+                    trayChoice = null;
+                    confirmDeleteUntil = 0f;
+                }
+                else confirmDeleteUntil = Time.unscaledTime + 3f;
+            }
+            if (!confirming) GUILayout.Label("Borrar de la bandeja no quita los que ya están pegados en tus criaturas.", UiTheme.Hint);
         }
 
         /// <summary>Dibujar al final de OnGUI, fuera del panel: la miniatura "fantasma" que sigue al cursor al arrastrar.</summary>

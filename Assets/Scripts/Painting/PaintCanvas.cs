@@ -48,12 +48,40 @@ namespace CardboardPets.Painting
 
         // ------------------------------------------------------------------ Composición
 
+        /// <summary>Cuánto aclara u oscurece el cartón de debajo a la pintura (así se ve la fibra a través del color).</summary>
+        static float ShadeFor(Color32 b)
+        {
+            float lum = (0.299f * b.r + 0.587f * b.g + 0.114f * b.b) / 255f;
+            return Mathf.Lerp(1f, Mathf.Clamp(lum / 0.6f, 0.6f, 1.4f), 0.55f);
+        }
+
+        /// <summary>
+        /// Reconstruye una capa de pintura editable a partir de una cara ya compuesta: donde la cara difiere del cartón
+        /// hay pintura (opaca, con el color deshecho del sombreado). Sirve para retocar criaturas y accesorios guardados
+        /// sin su capa.
+        /// </summary>
+        public static Color32[] ExtractLayer(Color32[] face, Color32[] basePixels)
+        {
+            var layer = new Color32[face.Length];
+            for (int i = 0; i < face.Length; i++)
+            {
+                Color32 f = face[i], b = basePixels[i];
+                int diff = Mathf.Max(Mathf.Abs(f.r - b.r), Mathf.Max(Mathf.Abs(f.g - b.g), Mathf.Abs(f.b - b.b)));
+                if (diff <= 3) continue;                                   // cartón sin pintar
+                float shade = ShadeFor(b);
+                layer[i] = new Color32(
+                    (byte)Mathf.Clamp(f.r / shade + 0.5f, 0f, 255f),
+                    (byte)Mathf.Clamp(f.g / shade + 0.5f, 0f, 255f),
+                    (byte)Mathf.Clamp(f.b / shade + 0.5f, 0f, 255f), 255);
+            }
+            return layer;
+        }
+
         public static Color32 Compose(Color32 b, Color32 p)
         {
             if (p.a == 0) return b;
             float la = p.a / 255f;
-            float lum = (0.299f * b.r + 0.587f * b.g + 0.114f * b.b) / 255f;
-            float shade = Mathf.Lerp(1f, Mathf.Clamp(lum / 0.6f, 0.6f, 1.4f), 0.55f);
+            float shade = ShadeFor(b);
             float r = Mathf.Lerp(b.r, Mathf.Min(255f, p.r * shade), la);
             float g = Mathf.Lerp(b.g, Mathf.Min(255f, p.g * shade), la);
             float bl = Mathf.Lerp(b.b, Mathf.Min(255f, p.b * shade), la);
