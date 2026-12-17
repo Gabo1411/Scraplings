@@ -21,7 +21,7 @@ namespace CardboardPets.Table
     /// </summary>
     public class CreatureActor : MonoBehaviour
     {
-        public enum Mode { Spawning, Idle, Hopping, Held, Falling, Trashed, FloorFall, FloorLying, Lying, StandUp }
+        public enum Mode { Spawning, Idle, Hopping, Held, Falling, Trashed, FloorFall, FloorLying, Lying, StandUp, Charging }
 
         public const float Gravity = 22f;
 
@@ -216,6 +216,7 @@ namespace CardboardPets.Table
         public void Grab(float lift)
         {
             CurrentMode = Mode.Held;
+            visitExcite = 0; ChargeTarget = null; ChargeImpact = false;
             heldLift = lift;
             heldTarget = Ground;
             gVel = Vector2.zero;
@@ -337,6 +338,7 @@ namespace CardboardPets.Table
         void BecomeBody(Rect room, Vector3 startVelocity, Vector3 startAngular, float liftBoost)
         {
             CurrentMode = Mode.FloorFall;
+            visitExcite = 0; ChargeTarget = null; ChargeImpact = false;
             Hovered = false;
             Lift += liftBoost;                              // un respiro sobre el tapete: no nace tocando la mesa
             OnTable = false;
@@ -546,6 +548,132 @@ namespace CardboardPets.Table
             vy = 0f;
         }
 
+        // ---- comportamientos entre criaturas: embestir y visitar
+
+        /// <summary>Segundos hasta que pueda iniciar otro comportamiento (así no es una pelea constante).</summary>
+        public float BehaviorCooldown;
+        /// <summary>A quién embiste (solo mientras dura la embestida).</summary>
+        public CreatureActor ChargeTarget { get; private set; }
+        /// <summary>true en el instante del choque de una embestida: la mesa lo atiende (derriba al otro) y lo apaga.</summary>
+        public bool ChargeImpact;
+        public const float WindUpTime = 0.45f, LeapTime = 0.38f, RecoverTime = 0.55f;
+        const float MaxLeap = 6.5f;
+        int chargePhase;                                   // 0 = se agacha, 1 = salta, 2 = se recupera
+        float chargeT;
+        Vector2 chargeFrom, chargeTo, chargeDir;
+
+        // visita: se acerca a otra criatura, la mira y da saltitos a su lado
+        int visitExcite;
+        CreatureActor visitTarget;
+
+        public bool CanStartBehavior => CurrentMode == Mode.Idle && BehaviorCooldown <= 0f && kickTimer < 0f;
+
+        /// <summary>Se agacha, toma impulso y se lanza contra "target" (el choque lo resuelve la mesa con ChargeImpact).</summary>
+        public void BeginCharge(CreatureActor target)
+        {
+            if (target == null || !target.IsStanding) return;
+            ChargeTarget = target;
+            Vector2 d = target.Ground - Ground;
+            chargeDir = d.sqrMagnitude > 1e-4f ? d.normalized : Vector2.right;
+            chargePhase = 0;
+            chargeT = 0f;
+            ChargeImpact = false;
+            BehaviorCooldown = Random.Range(10f, 18f);
+            CurrentMode = Mode.Charging;
+        }
+
+        void EndCharge()
+        {
+            ChargeTarget = null;
+            ChargeImpact = false;
+            CurrentMode = Mode.Idle;
+            idleTimer = Random.Range(1.2f, 2.4f);
+        }
+
+        void TickCharging(float dt)
+        {
+            chargeT += dt;
+            float dirCam = Vector2.Dot(chargeDir, CameraRight());
+            yawTurn = Mathf.SmoothDamp(yawTurn, -dirCam * 38f, ref yawVel, 0.1f, Mathf.Infinity, dt);
+
+            if (chargePhase == 0)
+            {
+                // Se agacha y se echa hacia atrás, temblando de ganas.
+                float u = Mathf.Clamp01(chargeT / WindUpTime);
+                float e = u * u * (3f - 2f * u);
+                squash = Mathf.Lerp(1f, 0.66f, e) + 0.025f * Mathf.Sin(time * 50f);
+                roll = Mathf.Lerp(0f, Mathf.Sign(dirCam == 0f ? 1f : dirCam) * 13f, e);
+                Lift = 0f;
+                if (chargeT >= WindUpTime)
+                {
+                    if (ChargeTarget == null || !ChargeTarget.IsStanding) { squash = 1f; roll = 0f; EndCharge(); return; }   // el otro ya no está: se le pasan las ganas
+                    Vector2 d = ChargeTarget.Ground - Ground;
+                    float dist = d.magnitude;
+                    chargeDir = dist > 1e-3f ? d / dist : chargeDir;
+                    float gap = 0.5f * (HalfWidth + ChargeTarget.HalfWidth);
+                    chargeFrom = Ground;
+                    chargeTo = Ground + chargeDir * Mathf.Min(Mathf.Max(0f, dist - gap), MaxLeap);
+                    chargePhase = 1;
+                    chargeT = 0f;
+                }
+            }
+            else if (chargePhase == 1)
+            {
+                // El salto: rápido y bajo, estirado y inclinado hacia adelante.
+                float p = Mathf.Clamp01(chargeT / LeapTime);
+                float ease = 1f - (1f - p) * (1f - p);
+                Ground = Vector2.Lerp(chargeFrom, chargeTo, ease);
+                float m = Mathf.Max(WorldWidth, WorldHeight);
+                Lift = 4f * p * (1f - p) * 0.3f * m;
+                squash = Mathf.Lerp(0.66f, 1.14f, Mathf.Clamp01(p * 4f));
+                roll = Mathf.Sign(dirCam == 0f ? 1f : dirCam) * -16f * Mathf.Sin(p * Mathf.PI);
+                if (p >= 1f)
+                {
+                    Ground = chargeTo;
+                    Lift = 0f;
+                    ChargeImpact = true;
+                    landSquash = 0.2f;
+                    chargePhase = 2;
+                    chargeT = 0f;
+                }
+            }
+            else
+            {
+                // Tras el choque: se sacude un poco y vuelve a lo suyo.
+                float u = Mathf.Clamp01(chargeT / RecoverTime);
+                squash = 1f - 0.12f * Mathf.Sin(u * Mathf.PI * 3f) * (1f - u);
+                roll = Mathf.Sign(dirCam == 0f ? 1f : dirCam) * 7f * Mathf.Sin(u * Mathf.PI * 4f) * (1f - u);
+                Lift = 0f;
+                landSquash = Mathf.MoveTowards(landSquash, 0f, dt * 1.5f);
+                if (chargeT >= RecoverTime) { roll = 0f; EndCharge(); }
+            }
+        }
+
+        /// <summary>Va hasta otra criatura, la mira y da un par de saltitos a su lado (un saludo).</summary>
+        public void BeginVisit(CreatureActor other)
+        {
+            if (other == null || CurrentMode != Mode.Idle) return;
+            Vector2 away = Ground - other.Ground;
+            away = away.sqrMagnitude > 1e-4f ? away.normalized : Vector2.left;
+            visitTarget = other;
+            visitExcite = 2;
+            BehaviorCooldown = Random.Range(8f, 14f);
+            singleHop = false;
+            hopTarget = other.Ground + away * ((HalfWidth + other.HalfWidth) * 0.95f + 0.15f);
+            BeginNextHop();
+        }
+
+        /// <summary>Un saltito en el lugar mirando a quien visita (se repite visitExcite veces).</summary>
+        void StartExciteHop()
+        {
+            visitExcite--;
+            Vector2 look = visitTarget != null ? visitTarget.Ground - Ground : Vector2.right;
+            singleHop = true;
+            hopFrom = hopTo = hopTarget = Ground;
+            hopDir = look.sqrMagnitude > 1e-4f ? look.normalized : Vector2.right;
+            BeginHopState();
+        }
+
         // ---- juguetes: patear la pelota
 
         /// <summary>Segundos hasta que pueda volver a patear (para que no sea una metralleta).</summary>
@@ -557,7 +685,7 @@ namespace CardboardPets.Table
         float kickTimer = -1f;
 
         public bool CanKick => (CurrentMode == Mode.Idle || CurrentMode == Mode.Hopping) && KickCooldown <= 0f && kickTimer < 0f;
-        public bool IsStanding => CurrentMode == Mode.Idle || CurrentMode == Mode.Hopping || CurrentMode == Mode.Falling;
+        public bool IsStanding => CurrentMode == Mode.Idle || CurrentMode == Mode.Hopping || CurrentMode == Mode.Falling || CurrentMode == Mode.Charging;
 
         /// <summary>Se lanza a patear: un saltito hacia la pelota y, a mitad del salto, sale el golpe (KickReady).</summary>
         public void BeginKick(Vector2 ballGround)
@@ -581,6 +709,7 @@ namespace CardboardPets.Table
             dt = Mathf.Clamp(dt, 0f, 0.05f);
             time += dt;
             KickCooldown = Mathf.Max(0f, KickCooldown - dt);
+            BehaviorCooldown = Mathf.Max(0f, BehaviorCooldown - dt);
             HitImmunity = Mathf.Max(0f, HitImmunity - dt);
             if (kickTimer >= 0f)
             {
@@ -600,6 +729,7 @@ namespace CardboardPets.Table
                 case Mode.FloorLying: TickFloorLying(dt); break;
                 case Mode.Lying: TickLying(dt); break;
                 case Mode.StandUp: TickStandUp(dt); break;
+                case Mode.Charging: TickCharging(dt); break;
             }
 
             if (CurrentMode == Mode.Idle || CurrentMode == Mode.Hopping) ClampToMat(dt);
@@ -661,6 +791,7 @@ namespace CardboardPets.Table
             float dist = d.magnitude;
             if (dist < 0.12f)
             {
+                if (visitExcite > 0) { StartExciteHop(); return; }       // llegó a visitar: saltitos de alegría
                 CurrentMode = Mode.Idle;
                 idleTimer = Random.Range(1.2f, 3.2f);
                 return;
@@ -695,7 +826,11 @@ namespace CardboardPets.Table
             {
                 Ground = hopTo;
                 Lift = 0f;
-                if (singleHop) { CurrentMode = Mode.Idle; idleTimer = Random.Range(1.2f, 3.2f); }
+                if (singleHop)
+                {
+                    if (visitExcite > 0) StartExciteHop();
+                    else { CurrentMode = Mode.Idle; idleTimer = Random.Range(1.2f, 3.2f); visitTarget = null; }
+                }
                 else BeginNextHop();
             }
         }

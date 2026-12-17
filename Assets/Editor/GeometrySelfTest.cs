@@ -1051,6 +1051,66 @@ namespace CardboardPets.EditorTools
                         aBall.BeginKick(new Vector2(2f, 2f));
                         float kt = 0f; while (!aBall.KickReady && kt < 1f) { aBall.Tick(0.02f); kt += 0.02f; }
                         Check("patada: el golpe sale a mitad del saltito y espera antes de volver a patear", aBall.KickReady && kt > 0.1f && kt < 0.3f && !aBall.CanKick && aBall.HitImmunity > 0f, $"(t={kt:0.00})");
+
+                        // ---- Comportamientos entre criaturas: embestida y visita
+                        var gA = new GameObject("Atacante"); var aA = gA.AddComponent<CreatureActor>();
+                        aA.Init(CreatureStore.Add(poly, null, 0.25f), ctx, plain, plain, 0.5f); aA.SpawnAt(new Vector2(-3f, 0f), false);
+                        var gT2 = new GameObject("Blanco"); var aT2 = gT2.AddComponent<CreatureActor>();
+                        aT2.Init(CreatureStore.Add(poly, null, 0.25f), ctx, plain, plain, 0.5f); aT2.SpawnAt(new Vector2(2f, 0f), false);
+                        for (int i = 0; i < 5; i++) { aA.Tick(0.02f); aT2.Tick(0.02f); }
+                        Check("embestida: una criatura quieta puede empezar un comportamiento", aA.CanStartBehavior);
+                        aA.BeginCharge(aT2);
+                        Check("embestida: pasa a modo embestida y cuenta como de pie (se la puede golpear)", aA.CurrentMode == CreatureActor.Mode.Charging && aA.IsStanding && !aA.CanBeGrabbed && aA.BehaviorCooldown > 5f);
+                        float ct = 0f, minSquash = 1f; bool impact = false; float startX = aA.Ground.x;
+                        while (ct < 3f && !impact)
+                        {
+                            aA.Tick(0.02f); aT2.Tick(0.02f); ct += 0.02f;
+                            impact = aA.ChargeImpact;
+                        }
+                        float gapNow = Vector2.Distance(aA.Ground, aT2.Ground);
+                        Check("embestida: toma impulso, salta y choca (en unos 0,8 s) pegada al otro", impact && ct > CreatureActor.WindUpTime && ct < CreatureActor.WindUpTime + CreatureActor.LeapTime + 0.15f
+                              && gapNow < 0.6f * (aA.WorldWidth + aT2.WorldWidth) && aA.Ground.x > startX + 2f, $"(t={ct:0.00}, separación={gapNow:0.00}, avanzó {aA.Ground.x - startX:0.0})");
+                        aA.ChargeImpact = false;
+                        float rt = 0f; while (aA.CurrentMode == CreatureActor.Mode.Charging && rt < 3f) { aA.Tick(0.02f); rt += 0.02f; }
+                        Check("embestida: después se recupera y vuelve a estar quieta", aA.CurrentMode == CreatureActor.Mode.Idle && aA.ChargeTarget == null && rt < CreatureActor.RecoverTime + 0.2f, $"(t={rt:0.00})");
+
+                        // Si el otro ya no está de pie al saltar (lo agarraron), se le pasan las ganas sin chocar
+                        aA.Ground = new Vector2(-3f, 0f); aT2.Ground = new Vector2(2f, 0f); aA.BehaviorCooldown = 0f;
+                        for (int i = 0; i < 5; i++) { aA.Tick(0.02f); aT2.Tick(0.02f); }
+                        aA.BeginCharge(aT2);
+                        aT2.Grab(1.4f);
+                        bool impact2 = false; ct = 0f;
+                        while (aA.CurrentMode == CreatureActor.Mode.Charging && ct < 3f) { aA.Tick(0.02f); aT2.Tick(0.02f); ct += 0.02f; impact2 |= aA.ChargeImpact; }
+                        Check("embestida: si el otro ya no está, no hay choque y vuelve a lo suyo", !impact2 && aA.CurrentMode == CreatureActor.Mode.Idle);
+                        aT2.Drop(); for (int i = 0; i < 80; i++) aT2.Tick(0.02f);
+
+                        // Visita: se acerca, lo mira y da saltitos a su lado (se prueba con varias semillas: hay azar en los saltos)
+                        var visitFails = new List<string>();
+                        for (int seed = 1; seed <= 16; seed++)
+                        {
+                            Random.InitState(seed * 7919);
+                            aA.Ground = new Vector2(-4f + (seed % 4) * 1.5f, -2f + (seed % 5) * 1f); aT2.Ground = new Vector2(2f, 0f); aA.BehaviorCooldown = 0f;
+                            for (int i = 0; i < 60 && !aA.CanStartBehavior; i++) { aA.Tick(0.02f); aT2.Tick(0.02f); }
+                            // aA se mueve por su cuenta mientras espera: se la pone quieta en el punto de partida
+                            while (aA.CurrentMode != CreatureActor.Mode.Idle) { aA.Tick(0.02f); aT2.Tick(0.02f); }
+                            aA.BehaviorCooldown = 0f;
+                            Vector2 startAt = aA.Ground;
+                            if (Vector2.Distance(startAt, aT2.Ground) < 2.2f) continue;
+                            aA.BeginVisit(aT2);
+                            string trace = ""; var lastMode = aA.CurrentMode; float vt = 0f;
+                            while (vt < 14f && !(aA.CurrentMode == CreatureActor.Mode.Idle && vt > 0.3f))
+                            {
+                                aA.Tick(0.02f); aT2.Ground = new Vector2(2f, 0f); vt += 0.02f;
+                                if (aA.CurrentMode != lastMode) trace += $" {vt:0.00}s:{aA.CurrentMode}@{aA.Ground.x:0.0},{aA.Ground.y:0.0}";
+                                lastMode = aA.CurrentMode;
+                            }
+                            float nearBy = Vector2.Distance(aA.Ground, aT2.Ground), greetDist = (aA.HalfWidth + aT2.HalfWidth) * 0.95f + 0.15f;
+                            if (!(aA.CurrentMode == CreatureActor.Mode.Idle && Mathf.Abs(nearBy - greetDist) < 0.5f && vt < 14f))
+                                visitFails.Add($"semilla {seed}: inicio {startAt}, t={vt:0.0}, distancia={nearBy:0.00} (esperada {greetDist:0.00}), rastro:{trace}");
+                        }
+                        Check("visita: siempre llega junto al otro (a distancia de saludo) y termina quieta", visitFails.Count == 0, visitFails.Count == 0 ? "" : "\n      " + string.Join("\n      ", visitFails));
+                        Check("visita: queda en espera antes de volver a elegir otro comportamiento", aA.BehaviorCooldown > 0f);
+                        Object.DestroyImmediate(gA); Object.DestroyImmediate(gT2);
                         Object.DestroyImmediate(gBall);
                     }
                     finally { Object.DestroyImmediate(tableBox); }
@@ -1202,8 +1262,30 @@ namespace CardboardPets.EditorTools
                     var tA = new Texture2D(2, 2); var tB = new Texture2D(2, 2); tA.LoadImage(without); tB.LoadImage(withAcc);
                     Color ca = tA.GetPixel(40, 44), cb = tB.GetPixel(40, 44);
                     Check("miniatura: los accesorios se dibujan encima del cuerpo", cb.r > 0.5f && cb.g < 0.35f && Mathf.Abs(ca.r - cb.r) > 0.2f, $"(sin {ca}, con {cb})");
-                    Object.DestroyImmediate(tA); Object.DestroyImmediate(tB);
+                    // Un accesorio DETRÁS del cuerpo (Z positivo, como una capa o una aguja) queda tapado por él
                     fc.Accessories.Clear();
+                    fc.Accessories.Add(new PlacedAccessory { Data = accT, Position = new Vector3(0f, 0.2f, 0.2f), Scale = Vector3.one * 0.6f });
+                    var tC = new Texture2D(2, 2); tC.LoadImage(CreatureCode.BuildThumbnail(fc));
+                    Color cc = tC.GetPixel(40, 44);
+                    Check("miniatura: un accesorio detrás del cuerpo queda tapado por él (no se dibuja encima)", Mathf.Abs(cc.r - ca.r) < 0.08f && Mathf.Abs(cc.g - ca.g) < 0.08f, $"(sin {ca}, detrás {cc})");
+                    Object.DestroyImmediate(tA); Object.DestroyImmediate(tB); Object.DestroyImmediate(tC);
+                    fc.Accessories.Clear();
+
+                    // Archivos de la versión 2 (miniatura mal ordenada): se leen, pero su miniatura se ignora para rehacerla
+                    string v2 = System.IO.Path.Combine(dirF, "v2.scrapling");
+                    using (var ms = new System.IO.MemoryStream())
+                    {
+                        using (var gz = new System.IO.Compression.GZipStream(ms, System.IO.Compression.CompressionLevel.Optimal, true))
+                        using (var bw = new System.IO.BinaryWriter(gz, System.Text.Encoding.UTF8))
+                        {
+                            bw.Write((byte)2); bw.Write(4); bw.Write(new byte[] { 1, 2, 3, 4 }); bw.Write("Dos"); bw.Write(0.25f);
+                            var sq = new[] { new Vector2(0, 0), new Vector2(3, 0), new Vector2(3, 3), new Vector2(0, 3) };
+                            bw.Write(sq.Length); foreach (var q in sq) { bw.Write(q.x); bw.Write(q.y); }
+                            bw.Write((byte)0); bw.Write(false); bw.Write(0); bw.Write(0);
+                        }
+                        System.IO.File.WriteAllBytes(v2, ms.ToArray());
+                    }
+                    Check("archivo de la versión 2: se importa y su miniatura vieja se ignora", CreatureCode.TryLoadFile(v2, out var dos, out _) && dos.Name == "Dos" && CreatureCode.TryPeekFile(v2, out string dosName, out byte[] dosThumb) && dosName == "Dos" && dosThumb == null);
 
                     // Archivos de la versión 1 (sin miniatura) se siguen leyendo
                     string v1 = System.IO.Path.Combine(dirF, "viejo.scrapling");
@@ -1221,7 +1303,21 @@ namespace CardboardPets.EditorTools
                     }
                     bool v1Ok = CreatureCode.TryLoadFile(v1, out var viejo, out string v1Err);
                     bool v1Peek = CreatureCode.TryPeekFile(v1, out string v1Name, out byte[] v1Thumb);
-                    Check("archivo viejo (sin miniatura): se importa y se lista sin vista previa", v1Ok && viejo.Name == "Viejito" && v1Peek && v1Name == "Viejito" && v1Thumb == null, v1Err);
+                    Check("archivo viejo (sin miniatura): se importa y el encabezado no trae vista previa", v1Ok && viejo.Name == "Viejito" && v1Peek && v1Name == "Viejito" && v1Thumb == null, v1Err);
+
+                    // ...pero se le dibuja una al listarlo, sin tocar el archivo ni los accesorios que ya existen
+                    long v1Size = new System.IO.FileInfo(v1).Length;
+                    byte[] generated = CreatureCode.BuildThumbnailFromFile(v1);
+                    var tG = new Texture2D(2, 2);
+                    bool genOk = generated != null && tG.LoadImage(generated) && tG.width == CreatureCode.ThumbSize;
+                    Object.DestroyImmediate(tG);
+                    Check("archivo viejo: se le dibuja la vista previa sin modificar el archivo", genOk && new System.IO.FileInfo(v1).Length == v1Size && CreatureCode.BuildThumbnailFromFile(System.IO.Path.Combine(dirF, "nada.scrapling")) == null);
+
+                    fc.Accessories.Add(new PlacedAccessory { Data = accT, Position = new Vector3(0f, 0.2f, -0.2f), Scale = Vector3.one * 0.6f });
+                    string withAccFile = CreatureCode.SaveToFile(fc, dirF);
+                    fc.Accessories.Clear();
+                    byte[] fromFile = CreatureCode.BuildThumbnailFromFile(withAccFile);
+                    Check("archivo viejo: dibujar la vista previa no libera los accesorios que ya existen", fromFile != null && accT.Face != null);
 
                     Check("archivo: un nombre vacío o solo de símbolos cae al nombre por defecto",
                           CreatureCode.SafeFileName("  ") == CreatureStore.DefaultName && CreatureCode.SafeFileName("???") == CreatureStore.DefaultName && CreatureCode.SafeFileName(new string('a', 80)).Length == 40);

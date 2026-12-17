@@ -16,7 +16,7 @@ namespace CardboardPets.Core
     public static class CreatureCode
     {
         public const string Prefix = "SCRAP1-";
-        const byte FormatVersion = 2;                       // 2 = trae una miniatura (vista previa) justo después de la versión
+        const byte FormatVersion = 3;                       // 2+ = trae una miniatura justo después de la versión (la de 2 se dibujaba mal: se ignora y se rehace)
 
         // Límites al leer un código ajeno: que uno corrupto o malicioso no pueda agotar la memoria.
         const int MaxPoints = 4000, MaxTexSide = 2048, MaxAccessories = 64, MaxPlaced = 200, MaxBytes = 32 * 1024 * 1024;
@@ -282,7 +282,7 @@ namespace CardboardPets.Core
                 {
                     byte version = r.ReadByte();
                     if (version > FormatVersion) return false;
-                    if (version >= 2) { var t = ReadBytes(r); if (t.Length > 0) thumbJpg = t; }
+                    if (version >= 2) { var t = ReadBytes(r); if (t.Length > 0 && version >= 3) thumbJpg = t; }
                     name = Clean(r.ReadString(), 20, CreatureStore.DefaultName);
                     return true;
                 }
@@ -291,6 +291,27 @@ namespace CardboardPets.Core
         }
 
         // ------------------------------------------------------------------ Miniatura
+
+        /// <summary>
+        /// Miniatura de un archivo que no la trae (los guardados antes de que existiera): se lee la criatura, se dibuja y se
+        /// libera lo que se creó. No modifica el archivo. Null si el archivo no se puede leer.
+        /// </summary>
+        public static byte[] BuildThumbnailFromFile(string path)
+        {
+            if (!TryLoadFile(path, out var c, out _)) return null;
+            try { return BuildThumbnail(c); }
+            catch (Exception e) { Debug.LogWarning("[CardboardPets] No se pudo hacer la miniatura: " + e.Message); return null; }
+            finally
+            {
+                if (c.Face != null) Scenery.Kill(c.Face);
+                foreach (var p in c.Accessories)
+                {
+                    var d = p.Data;
+                    // Solo se liberan los accesorios que llegaron con el archivo; los que ya existen aquí se conservan.
+                    if (d != null && d.Face != null && FindAccessory(d.Id) != d) { Scenery.Kill(d.Face); d.Face = null; }
+                }
+            }
+        }
 
         public const int ThumbSize = 80;
 
@@ -305,10 +326,12 @@ namespace CardboardPets.Core
             Rect body = PolygonUtils.Bounds(c.Polygon);
             float bodyUv = 1f / Mathf.Max(body.width, body.height, 1e-4f);
 
-            // Accesorios, de los más lejanos a los más cercanos a la cámara (la cara visible está del lado -Z).
+            // Capas de atrás hacia adelante: la cara visible está del lado -Z, así que lo que tiene Z positivo queda DETRÁS del
+            // cuerpo (solo se ve lo que sobresale de su silueta) y lo de Z negativo, delante. El cuerpo es la capa null, en Z = 0.
             var pieces = new List<PlacedAccessory>();
             foreach (var p in c.Accessories) if (p.Data != null && p.Data.Polygon != null && p.Data.Polygon.Length >= 3) pieces.Add(p);
-            pieces.Sort((a, b) => b.Position.z.CompareTo(a.Position.z));
+            var layers = new List<PlacedAccessory>(pieces) { null };
+            layers.Sort((a, b) => (b == null ? 0f : b.Position.z).CompareTo(a == null ? 0f : a.Position.z));
 
             // Encuadre: el cuerpo más lo que sobresalga de los accesorios.
             float xMin = body.xMin, xMax = body.xMax, yMin = body.yMin, yMax = body.yMax;
@@ -331,11 +354,14 @@ namespace CardboardPets.Core
                     Vector2 q = center + new Vector2((x + 0.5f) / size - 0.5f, (y + 0.5f) / size - 0.5f) * span;
                     Color col = bg;
 
-                    if (Sample(c.Polygon, q, out float edge))
-                        col = Shade(c.Face, kraft, rimColor, (q.x - body.xMin) * bodyUv, (q.y - body.yMin) * bodyUv, edge, pixel);
-
-                    foreach (var p in pieces)
+                    foreach (var p in layers)
                     {
+                        if (p == null)
+                        {
+                            if (Sample(c.Polygon, q, out float edge))
+                                col = Shade(c.Face, kraft, rimColor, (q.x - body.xMin) * bodyUv, (q.y - body.yMin) * bodyUv, edge, pixel);
+                            continue;
+                        }
                         Vector3 local = Quaternion.Inverse(p.Rotation) * new Vector3(q.x - p.Position.x, q.y - p.Position.y, 0f);
                         local = new Vector3(local.x / Mathf.Max(Mathf.Abs(p.Scale.x), 1e-4f), local.y / Mathf.Max(Mathf.Abs(p.Scale.y), 1e-4f), 0f);
                         var poly = p.Data.Polygon;

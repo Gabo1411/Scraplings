@@ -351,6 +351,7 @@ namespace CardboardPets.Table
             foreach (var a in actors) if (a != null) a.Tick(dt);
             Separate(dt);
             TickToys(dt);
+            TickBehaviors(dt);
             RespawnFallen();
             TickBin(dt);
             RemoveTrashed();
@@ -531,6 +532,7 @@ namespace CardboardPets.Table
                 if (CreatureCode.TryPeekFile(f.FullName, out string creatureName, out byte[] jpg))
                 {
                     e.Name = creatureName;
+                    if (jpg == null) jpg = ThumbnailFor(f);              // archivo de antes de las vistas previas: se dibuja al abrir
                     if (jpg != null)
                     {
                         var t = new Texture2D(2, 2, TextureFormat.RGBA32, false) { filterMode = FilterMode.Bilinear };
@@ -539,6 +541,18 @@ namespace CardboardPets.Table
                 }
                 files.Add(e);
             }
+        }
+
+        // Vistas previas de archivos viejos ya dibujadas (por ruta y fecha), para no leerlos de nuevo cada vez que se abre la lista.
+        static readonly Dictionary<string, (long stamp, byte[] jpg)> thumbCache = new Dictionary<string, (long, byte[])>();
+
+        static byte[] ThumbnailFor(System.IO.FileInfo f)
+        {
+            long stamp = f.LastWriteTimeUtc.Ticks;
+            if (thumbCache.TryGetValue(f.FullName, out var hit) && hit.stamp == stamp) return hit.jpg;
+            byte[] jpg = CreatureCode.BuildThumbnailFromFile(f.FullName);
+            thumbCache[f.FullName] = (stamp, jpg);
+            return jpg;
         }
 
         void ClearFileEntries()
@@ -773,6 +787,15 @@ namespace CardboardPets.Table
             ball.Body.linearVelocity = new Vector3(9.5f, 0f, 0f);
         }
 
+        /// <summary>Herramienta de pruebas: la primera criatura embiste a la segunda (para las capturas).</summary>
+        public void DebugCharge()
+        {
+            if (actors.Count < 2) return;
+            actors[0].Ground = new Vector2(-3f, 0f);
+            actors[1].Ground = new Vector2(1.5f, 0f);
+            actors[0].BeginCharge(actors[1]);
+        }
+
         void SpawnBall(bool announce)
         {
             if (ball != null) return;
@@ -847,6 +870,54 @@ namespace CardboardPets.Table
                 if (onTable && a.CanKick && Vector2.Distance(a.Ground, ball.Ground) < a.HalfWidth + BallToy.Radius + 0.55f && Random.value < 1.4f * dt)
                     a.BeginKick(ball.Ground);
             }
+        }
+
+        // ------------------------------------------------------------------ Comportamientos entre criaturas
+
+        /// <summary>Probabilidad por segundo de que una criatura quieta se anime a hacer algo con otra.</summary>
+        const float BehaviorChancePerSecond = 0.1f;
+
+        /// <summary>
+        /// De vez en cuando una criatura que está quieta se lanza contra otra (la derriba como la pelota) o va a visitarla y le
+        /// da saltitos al lado. También atiende el choque de las embestidas en curso.
+        /// </summary>
+        void TickBehaviors(float dt)
+        {
+            foreach (var a in actors)
+            {
+                if (a == null) continue;
+
+                if (a.ChargeImpact) { a.ChargeImpact = false; ResolveCharge(a); continue; }
+                if (!a.CanStartBehavior || Random.value >= BehaviorChancePerSecond * dt) continue;
+
+                // Con quién: otra criatura de pie, ni muy pegada ni muy lejos.
+                var others = new List<CreatureActor>();
+                foreach (var o in actors)
+                    if (o != null && o != a && (o.CurrentMode == CreatureActor.Mode.Idle || o.CurrentMode == CreatureActor.Mode.Hopping))
+                    {
+                        float d = Vector2.Distance(o.Ground, a.Ground);
+                        if (d > 2f && d < 9f) others.Add(o);
+                    }
+                if (others.Count == 0) continue;
+
+                var target = others[Random.Range(0, others.Count)];
+                if (Random.value < 0.45f) a.BeginCharge(target); else a.BeginVisit(target);
+            }
+        }
+
+        /// <summary>El choque de una embestida: si el otro sigue ahí, sale despedido como cuando lo golpea la pelota.</summary>
+        void ResolveCharge(CreatureActor attacker)
+        {
+            var t = attacker.ChargeTarget;
+            if (t == null || !t.IsStanding || t.HitImmunity > 0f) return;
+            if (Vector2.Distance(attacker.Ground, t.Ground) > attacker.HalfWidth + t.HalfWidth + 0.35f) return;      // falló: el otro se movió
+
+            Vector2 dir = t.Ground - attacker.Ground;
+            dir = dir.sqrMagnitude > 1e-4f ? dir.normalized : Vector2.right;
+            t.Knock(new Vector3(dir.x, 0f, dir.y) * Random.Range(6.5f, 9f), RoomRect);
+            t.HitImmunity = 0.5f;
+            SmokePuff.Spawn(Vector3.Lerp(attacker.transform.position, t.transform.position, 0.5f) + Vector3.up * 0.4f, 0.6f);
+            Debug.Log($"[Mesa] «{attacker.Data.Name}» embistió a «{t.Data.Name}»");
         }
 
         /// <summary>El golpe de pie: hacia otra criatura (para tirársela) o hacia un punto cualquiera del tapete.</summary>

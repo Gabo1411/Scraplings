@@ -4,7 +4,7 @@ using UnityEngine;
 
 namespace CardboardPets.Core
 {
-    public enum UiIcon { Undo, Redo, Brush, Eraser, Picker, Fill, Move, Rotate, Scale, Copy, Trash, Pencil, Plus, Share, Import, Folder, Paste }
+    public enum UiIcon { Undo, Redo, Brush, Eraser, Picker, Fill, Move, Rotate, Scale, Copy, Trash, Pencil, Plus, Share, Import, Folder, Paste, Heart, Alert, Ball, Dizzy }
 
     /// <summary>
     /// Piezas de interfaz comunes a todas las escenas (IMGUI): escala ajustable, avisos breves, barra de pistas,
@@ -370,6 +370,29 @@ namespace CardboardPets.Core
                     return p => Mathf.Min(Outline(Poly(p, new Vector2(0.20f, 0.08f), new Vector2(0.80f, 0.08f), new Vector2(0.80f, 0.80f), new Vector2(0.20f, 0.80f)), 0.08f),
                                 Mathf.Min(Poly(p, new Vector2(0.34f, 0.72f), new Vector2(0.66f, 0.72f), new Vector2(0.66f, 0.94f), new Vector2(0.34f, 0.94f)),
                                           Mathf.Min(Cap(p, new Vector2(0.34f, 0.50f), new Vector2(0.66f, 0.50f), 0.035f), Cap(p, new Vector2(0.34f, 0.32f), new Vector2(0.58f, 0.32f), 0.035f))));
+                case UiIcon.Heart:
+                    return p => Mathf.Min(Mathf.Min(Disc(p, new Vector2(0.33f, 0.64f), 0.22f), Disc(p, new Vector2(0.67f, 0.64f), 0.22f)),
+                                          Poly(p, new Vector2(0.13f, 0.56f), new Vector2(0.87f, 0.56f), new Vector2(0.5f, 0.08f)));
+                case UiIcon.Alert:
+                    return p => Mathf.Min(Poly(p, new Vector2(0.40f, 0.92f), new Vector2(0.60f, 0.92f), new Vector2(0.56f, 0.38f), new Vector2(0.44f, 0.38f)),
+                                          Disc(p, new Vector2(0.5f, 0.15f), 0.11f));
+                case UiIcon.Ball:
+                    // Bola de papel arrugado: un disco con unas rayas (arrugas) recortadas.
+                    return p => Mathf.Max(Disc(p, new Vector2(0.5f, 0.5f), 0.40f),
+                                -Mathf.Min(Cap(p, new Vector2(0.24f, 0.66f), new Vector2(0.50f, 0.50f), 0.03f),
+                                 Mathf.Min(Cap(p, new Vector2(0.50f, 0.50f), new Vector2(0.78f, 0.60f), 0.03f),
+                                           Cap(p, new Vector2(0.50f, 0.50f), new Vector2(0.44f, 0.20f), 0.03f))));
+                case UiIcon.Dizzy:
+                    {
+                        // Una estrella con una órbita: "mareado".
+                        var star = new Vector2[10];
+                        for (int i = 0; i < 10; i++)
+                        {
+                            float a = Mathf.PI * 0.5f + i * Mathf.PI / 5f, r = i % 2 == 0 ? 0.26f : 0.11f;
+                            star[i] = new Vector2(0.5f + Mathf.Cos(a) * r, 0.5f + Mathf.Sin(a) * r);
+                        }
+                        return p => Mathf.Min(Poly(p, star), Arc(p, new Vector2(0.5f, 0.5f), 0.40f, 0.07f, Deg(-20f), Deg(250f)));
+                    }
                 case UiIcon.Plus:
                     return p => Mathf.Min(Cap(p, new Vector2(0.16f, 0.5f), new Vector2(0.84f, 0.5f), 0.06f), Cap(p, new Vector2(0.5f, 0.16f), new Vector2(0.5f, 0.84f), 0.06f));
             }
