@@ -908,6 +908,155 @@ namespace CardboardPets.EditorTools
                     a3.AppearOnTable(new Vector2(0f, 0f));
                     Check("mesa: al reaparecer se limpian los colliders del accesorio", g3.GetComponentsInChildren<MeshCollider>().Length == 0);
                     Object.DestroyImmediate(g3);
+
+                    // ---- Lanzar hacia la mesa: si queda sobre ella, se para ahí mismo (no reaparece en otro lado)
+                    var tableBox = new GameObject("TestTable");
+                    tableBox.transform.position = new Vector3(0f, 1f, 0f);
+                    tableBox.AddComponent<BoxCollider>().size = new Vector3(10.4f, 2f, 6.4f);       // la cara de arriba en y = 2 (SurfaceY)
+                    var room = new Rect(-19f, -17f, 38f, 34f);
+                    try
+                    {
+                        var dT = CreatureStore.Add(poly, null, 0.25f);
+                        var gT = new GameObject("ThrownInside");
+                        var aT = gT.AddComponent<CreatureActor>();
+                        aT.Init(dT, ctx, plain, plain, 0.5f);
+                        aT.SpawnAt(new Vector2(2f, 0.5f), false);
+                        aT.Grab(1.4f);
+                        for (int i = 0; i < 30; i++) aT.Tick(1f / 60f);
+                        aT.FallToFloor(room);
+                        for (int i = 0; i < 500 && aT.CurrentMode == CreatureActor.Mode.FloorFall; i++) { aT.ApplyGravity(); Physics.Simulate(0.02f); aT.Tick(0.02f); }
+                        float wT = 0f;
+                        while (!aT.ReadyToStandInPlace && wT < 3f) { aT.Tick(0.02f); wT += 0.02f; }
+                        Check("lanzada adentro: queda apoyada sobre la mesa y lo sabe", aT.CurrentMode == CreatureActor.Mode.FloorLying && aT.OnTable, $"(modo={aT.CurrentMode}, onTable={aT.OnTable})");
+                        Check("lanzada adentro: enseguida está lista para pararse ahí mismo", aT.ReadyToStandInPlace && !aT.ReadyToRespawn);
+                        Vector2 landed = aT.BodyGround;
+                        Quaternion landedRot = gT.transform.rotation;
+                        aT.StandUpInPlace();
+                        aT.Tick(0.02f);
+                        Check("lanzada adentro: se queda donde cayó, con la misma pose y sin humo ni pop",
+                              aT.CurrentMode == CreatureActor.Mode.Lying && Vector2.Distance(aT.Ground, landed) < 0.01f && Quaternion.Angle(gT.transform.rotation, landedRot) < 0.5f
+                              && gT.GetComponentsInChildren<MeshCollider>().Length == 0);
+                        float uT = 0f, maxStep = 0f; Vector2 lastG = aT.Ground; Vector3 lastP = gT.transform.position;
+                        while (aT.CurrentMode != CreatureActor.Mode.Idle && uT < 4f)
+                        {
+                            aT.Tick(0.02f); uT += 0.02f;
+                            maxStep = Mathf.Max(maxStep, Vector3.Distance(gT.transform.position, lastP)); lastP = gT.transform.position;
+                        }
+                        Check("lanzada adentro: se para y sigue como siempre, cerca de donde cayó y sin saltos",
+                              aT.CurrentMode == CreatureActor.Mode.Idle && aT.CanBeGrabbed && Vector2.Distance(aT.Ground, landed) < 0.6f && maxStep < 0.8f, $"(t={uT:0.00}, paso máx={maxStep:0.00}, desvío={Vector2.Distance(aT.Ground, landed):0.00})");
+                        Object.DestroyImmediate(gT);
+
+                        var dF = CreatureStore.Add(poly, null, 0.25f);
+                        var gF = new GameObject("ThrownOutside");
+                        var aF = gF.AddComponent<CreatureActor>();
+                        aF.Init(dF, ctx, plain, plain, 0.5f);
+                        aF.SpawnAt(new Vector2(9f, 0.5f), false);
+                        aF.Grab(1.4f);
+                        for (int i = 0; i < 30; i++) aF.Tick(1f / 60f);
+                        aF.FallToFloor(room);
+                        for (int i = 0; i < 500 && aF.CurrentMode == CreatureActor.Mode.FloorFall; i++) { aF.ApplyGravity(); Physics.Simulate(0.02f); aF.Tick(0.02f); }
+                        Check("lanzada afuera: cae al suelo, no cuenta como sobre la mesa", aF.CurrentMode == CreatureActor.Mode.FloorLying && !aF.OnTable && !aF.ReadyToStandInPlace, $"(onTable={aF.OnTable})");
+                        Object.DestroyImmediate(gF);
+
+                        // ---- La pelota
+                        var ballMesh = BallToy.BuildCrumpledMesh(1f);
+                        bool outward = true; float minR = 9f, maxR = 0f;
+                        var bv = ballMesh.vertices; var bn = ballMesh.normals;
+                        for (int i = 0; i < bv.Length; i++) { minR = Mathf.Min(minR, bv[i].magnitude); maxR = Mathf.Max(maxR, bv[i].magnitude); if (Vector3.Dot(bn[i], bv[i]) <= 0f) outward = false; }
+                        Check("pelota: malla de papel arrugado (320 caras planas, hacia afuera, casi redonda)",
+                              ballMesh.triangles.Length == 320 * 3 && outward && minR > 0.8f && maxR < 1.2f, $"(vértices={bv.Length}, radio {minR:0.00}–{maxR:0.00})");
+                        Object.DestroyImmediate(ballMesh);
+
+                        var ball = BallToy.Create(null, new Vector3(-3.5f, 2.6f, 0f));
+                        Vector3 kickFrom = ball.Body.position;
+                        for (int i = 0; i < 100; i++) { ball.ApplyGravity(); Physics.Simulate(0.02f); }
+                        Check("pelota: cae sobre la mesa y queda apoyada", Mathf.Abs(ball.Body.position.y - (2f + BallToy.Radius)) < 0.1f && ball.Body.linearVelocity.magnitude < 0.5f, $"(y={ball.Body.position.y:0.00})");
+
+                        var dBall = CreatureStore.Add(poly, null, 0.25f);
+                        var gBall = new GameObject("BallTarget");
+                        var aBall = gBall.AddComponent<CreatureActor>();
+                        aBall.Init(dBall, ctx, plain, plain, 0.5f);
+                        aBall.SpawnAt(new Vector2(0f, 0f), false);
+                        for (int i = 0; i < 5; i++) aBall.Tick(0.02f);
+
+                        // golpe fuerte: la derriba como cuando se la tira de la mesa
+                        ball.PlaceAt(new Vector3(-3f, 2f + BallToy.Radius + 0.02f, 0f));
+                        ball.Body.linearVelocity = new Vector3(9f, 0f, 0f);
+                        var knockResult = BallToy.Contact.None;
+                        for (int i = 0; i < 60 && knockResult == BallToy.Contact.None; i++)
+                        {
+                            ball.ApplyGravity(); Physics.Simulate(0.02f); aBall.Tick(0.02f); Physics.SyncTransforms();
+                            knockResult = BallToy.ResolveContact(ball, aBall, room);
+                        }
+                        Check("pelota: un golpe rápido derriba a la criatura (pasa a cuerpo físico)", knockResult == BallToy.Contact.Knock && aBall.CurrentMode == CreatureActor.Mode.FloorFall, $"({knockResult}, {aBall.CurrentMode})");
+                        Check("pelota: la criatura sale despedida en la dirección del golpe", aBall.PhysicsVelocity.x > 2f, $"(v={aBall.PhysicsVelocity})");
+                        Check("pelota: rebota y pierde fuerza", ball.Body.linearVelocity.x < 5f, $"(v={ball.Body.linearVelocity})");
+                        for (int i = 0; i < 500 && aBall.CurrentMode == CreatureActor.Mode.FloorFall; i++) { ball.ApplyGravity(); aBall.ApplyGravity(); Physics.Simulate(0.02f); aBall.Tick(0.02f); }
+                        float wB = 0f;
+                        while (aBall.CurrentMode == CreatureActor.Mode.FloorLying && !aBall.ReadyToStandInPlace && !aBall.ReadyToRespawn && wB < 3f) { aBall.Tick(0.02f); wB += 0.02f; }
+                        Check("pelota: si la criatura derribada queda sobre la mesa, se para ahí", aBall.OnTable && aBall.ReadyToStandInPlace, $"(onTable={aBall.OnTable}, modo={aBall.CurrentMode}, x={aBall.BodyGround.x:0.0})");
+                        aBall.StandUpInPlace();
+                        for (int i = 0; i < 100 && aBall.CurrentMode != CreatureActor.Mode.Idle; i++) aBall.Tick(0.02f);
+                        Check("pelota: y vuelve a su vida normal", aBall.CurrentMode == CreatureActor.Mode.Idle);
+
+                        // golpe suave: solo rebota
+                        aBall.Ground = new Vector2(0f, 0f); aBall.Tick(0.02f);
+                        ball.PlaceAt(new Vector3(-1.2f, 2f + BallToy.Radius + 0.02f, 0f));
+                        ball.Body.linearVelocity = new Vector3(2.5f, 0f, 0f);
+                        var softResult = BallToy.Contact.None;
+                        for (int i = 0; i < 80 && softResult == BallToy.Contact.None; i++)
+                        {
+                            ball.ApplyGravity(); Physics.Simulate(0.02f); aBall.Tick(0.02f); Physics.SyncTransforms();
+                            softResult = BallToy.ResolveContact(ball, aBall, room);
+                        }
+                        Check("pelota: rodando despacio solo choca (no derriba)", softResult == BallToy.Contact.Bump && aBall.CurrentMode != CreatureActor.Mode.FloorFall, $"({softResult}, {aBall.CurrentMode})");
+                        Check("pelota: no atraviesa a la criatura", Vector3.Distance(ball.Body.position, aBall.transform.position + Vector3.up * 0.5f) > 0.3f);
+
+                        // patada: recorre aproximadamente la distancia pedida
+                        foreach (float want in new[] { 3f, 6f })
+                        {
+                            ball.PlaceAt(new Vector3(-4.5f, 2f + BallToy.Radius + 0.02f, 2f));
+                            for (int i = 0; i < 10; i++) { ball.ApplyGravity(); Physics.Simulate(0.02f); }
+                            Vector3 start = ball.Body.position;
+                            ball.Kick(new Vector2(1f, 0f), BallToy.KickSpeedFor(want));
+                            for (int i = 0; i < 400; i++) { ball.ApplyGravity(); Physics.Simulate(0.02f); }
+                            float rolled = ball.Body.position.x - start.x;
+                            Check($"pelota: una patada pensada para {want:0} m recorre cerca de eso y se frena", rolled > want * 0.6f && rolled < want * 1.5f && ball.Body.linearVelocity.magnitude < 0.3f, $"(rodó {rolled:0.0}, v={ball.Body.linearVelocity.magnitude:0.00})");
+                        }
+
+                        // tirada a otra criatura: llega con fuerza suficiente para derribarla
+                        ball.PlaceAt(new Vector3(-4.5f, 2f + BallToy.Radius + 0.02f, 2f));
+                        for (int i = 0; i < 10; i++) { ball.ApplyGravity(); Physics.Simulate(0.02f); }
+                        Vector3 aimStart = ball.Body.position;
+                        ball.Kick(new Vector2(1f, 0f), BallToy.AimedSpeedFor(4f));
+                        float arrive = 0f;
+                        for (int i = 0; i < 100; i++)
+                        {
+                            ball.ApplyGravity(); Physics.Simulate(0.02f);
+                            if (ball.Body.position.x - aimStart.x >= 4f) { arrive = ball.Body.linearVelocity.magnitude; break; }
+                        }
+                        Check("pelota: pateada a otra criatura a 4 m, llega con fuerza para derribarla", arrive >= BallToy.KnockSpeed, $"(llega a {arrive:0.0}, hace falta {BallToy.KnockSpeed})");
+
+                        // agarrar y tirar: sale con la velocidad de la mano
+                        ball.PlaceAt(new Vector3(-4f, 3f, 2f));
+                        ball.Grab();
+                        for (int i = 0; i < 20; i++) ball.HoldAt(new Vector3(-4f + i * 0.2f, 3f, 2f), 0.02f);
+                        ball.Release();
+                        Check("pelota: al soltarla conserva la velocidad de la mano", ball.Body.linearVelocity.x > 4f && !ball.Held, $"(v={ball.Body.linearVelocity})");
+                        Object.DestroyImmediate(ball.gameObject);
+
+                        // la criatura patea: el golpe sale a mitad del saltito
+                        aBall.Ground = new Vector2(0f, 2f); aBall.Tick(0.02f);
+                        Check("patada: lista para patear", aBall.CanKick);
+                        aBall.BeginKick(new Vector2(2f, 2f));
+                        float kt = 0f; while (!aBall.KickReady && kt < 1f) { aBall.Tick(0.02f); kt += 0.02f; }
+                        Check("patada: el golpe sale a mitad del saltito y espera antes de volver a patear", aBall.KickReady && kt > 0.1f && kt < 0.3f && !aBall.CanKick && aBall.HitImmunity > 0f, $"(t={kt:0.00})");
+                        Object.DestroyImmediate(gBall);
+                    }
+                    finally { Object.DestroyImmediate(tableBox); }
+
+                    Check("menú: Inicio lleva a la escena del menú y siempre se puede elegir",
+                          UiKit.SceneForStep(UiKit.StepMenu) == SceneNames.Menu && UiKit.StepEnabled(UiKit.StepMenu, UiKit.StepPaint) && UiKit.StepEnabled(UiKit.StepMenu, UiKit.StepTable));
                 }
                 finally
                 {
@@ -916,6 +1065,90 @@ namespace CardboardPets.EditorTools
                 }
                 Object.DestroyImmediate(plain);
                 CreatureStore.Clear();
+            }
+
+            // ---- Código para compartir criaturas
+            {
+                CreatureStore.Clear();
+                AccessoryStore.Restore(new List<AccessoryData>());
+                var shareFace = CardboardTextures.CreateTinted(new Color(0.9f, 0.4f, 0.3f), 512, 4);
+                var srcPoly = Star();
+                var src = CreatureStore.Add(srcPoly, shareFace, 0.3f, "Estrella");
+                src.PaintLayerSize = 64;
+                src.PaintLayer = new Color32[64 * 64];
+                for (int i = 0; i < src.PaintLayer.Length; i += 7) src.PaintLayer[i] = new Color32(200, 30, 30, 255);
+                var shareAcc = AccessoryStore.Add(Star(), "Ojo", CardboardTextures.CreateTinted(Color.white, 128, 2), 0.08f);
+                var placement = new PlacedAccessory { Data = shareAcc, Position = new Vector3(0.2f, 1.1f, -0.1f), Rotation = Quaternion.Euler(0f, 0f, 30f), Scale = new Vector3(1.5f, 1.5f, 1f) };
+                src.Accessories.Add(placement);
+                src.Accessories.Add(new PlacedAccessory { Data = shareAcc, Position = new Vector3(-0.4f, 1.0f, -0.1f), Scale = Vector3.one });
+                var srcFacePx = shareFace.GetPixels32();
+                var srcLayerPx = (Color32[])src.PaintLayer.Clone();
+                string srcId = src.Id, accId = shareAcc.Id;
+
+                string code = CreatureCode.Encode(src);
+                bool noSpaces = true; foreach (char ch in code) if (char.IsWhiteSpace(ch)) noSpaces = false;
+                Check("código: es un texto sin espacios que empieza con el prefijo", code.StartsWith(CreatureCode.Prefix) && noSpaces, $"({code.Length / 1024} KB)");
+
+                // En "otra partida": mesa y bandeja vacías
+                CreatureStore.Clear();
+                AccessoryStore.Restore(new List<AccessoryData>());
+                bool ok = CreatureCode.TryDecode(code, out var c1, out string err1);
+                Check("código: se lee de vuelta", ok && c1 != null, err1);
+                if (ok)
+                {
+                    bool samePoly = c1.Polygon.Length == srcPoly.Count;
+                    for (int i = 0; samePoly && i < srcPoly.Count; i++) samePoly = c1.Polygon[i] == srcPoly[i];
+                    Check("código: conserva nombre, grosor y silueta", c1.Name == "Estrella" && Mathf.Abs(c1.Thickness - 0.3f) < 1e-5f && samePoly);
+                    Check("código: es una criatura nueva (otro identificador, sin posición)", c1.Id != srcId && !c1.HasPosition);
+                    var px = c1.Face.GetPixels32();
+                    long diff = 0; for (int i = 0; i < px.Length; i++) diff += Mathf.Abs(px[i].r - srcFacePx[i].r) + Mathf.Abs(px[i].g - srcFacePx[i].g) + Mathf.Abs(px[i].b - srcFacePx[i].b);
+                    float meanDiff = diff / (3f * px.Length);
+                    Check("código: la pintura vuelve igual (tamaño y colores)", c1.Face.width == 512 && px.Length == srcFacePx.Length && meanDiff < 3f, $"(diferencia media {meanDiff:0.00})");
+                    bool sameLayer = c1.PaintLayer != null && c1.PaintLayerSize == 64 && c1.PaintLayer.Length == srcLayerPx.Length;
+                    for (int i = 0; sameLayer && i < srcLayerPx.Length; i++) sameLayer = c1.PaintLayer[i].r == srcLayerPx[i].r && c1.PaintLayer[i].a == srcLayerPx[i].a;
+                    Check("código: la capa de pintura vuelve idéntica (se puede seguir editando)", sameLayer);
+                    Check("código: los accesorios vuelven, colocados igual, y el repetido se comparte",
+                          c1.Accessories.Count == 2 && ReferenceEquals(c1.Accessories[0].Data, c1.Accessories[1].Data) && c1.Accessories[0].Data.Id == accId
+                          && c1.Accessories[0].Data.Name == "Ojo" && c1.Accessories[0].Data.Face != null
+                          && (c1.Accessories[0].Position - placement.Position).sqrMagnitude < 1e-8f && (c1.Accessories[0].Scale - placement.Scale).sqrMagnitude < 1e-8f
+                          && Quaternion.Angle(c1.Accessories[0].Rotation, placement.Rotation) < 0.01f);
+                    Check("código: los accesorios que llegan no ensucian la bandeja", AccessoryStore.Library.Count == 0);
+
+                    // Importarla otra vez en la misma partida reutiliza el accesorio que ya está
+                    CreatureStore.AddExisting(c1);
+                    bool ok2 = CreatureCode.TryDecode(code, out var c2, out _);
+                    Check("código: importar de nuevo reutiliza el accesorio existente y da otra criatura", ok2 && ReferenceEquals(c2.Accessories[0].Data, c1.Accessories[0].Data) && c2.Id != c1.Id);
+
+                    // Con texto alrededor y saltos de línea (como llega por chat o correo)
+                    string wrapped = "mira lo que hice:\n" + code.Insert(60, "\r\n  ").Insert(200, "\n") + "\n¡saludos!";
+                    Check("código: se lee aunque venga con texto alrededor y saltos de línea", CreatureCode.TryDecode(wrapped, out var c3, out string err3) && c3 != null && c3.Name == "Estrella", err3);
+                }
+
+                // Códigos malos: nunca lanzan excepciones, siempre dan un motivo
+                var bad = new Dictionary<string, string>
+                {
+                    ["vacío"] = "", ["texto cualquiera"] = "hola, esto no es un código",
+                    ["solo prefijo"] = CreatureCode.Prefix, ["base64 inválido"] = CreatureCode.Prefix + "%%%%",
+                    ["basura"] = CreatureCode.Prefix + "AAAAAAAAAAAAAAAAAAAAAAAA",
+                    ["cortado a la mitad"] = code.Substring(0, code.Length / 2),
+                    ["con un trozo cambiado"] = code.Substring(0, 300) + "QUJDREVGR0g" + code.Substring(311),
+                };
+                // Una "bomba": 40 MB de ceros que comprimen a casi nada
+                using (var ms = new System.IO.MemoryStream())
+                {
+                    using (var gz = new System.IO.Compression.GZipStream(ms, System.IO.Compression.CompressionLevel.Optimal, true))
+                        gz.Write(new byte[40 * 1024 * 1024], 0, 40 * 1024 * 1024);
+                    bad["bomba de compresión"] = CreatureCode.Prefix + System.Convert.ToBase64String(ms.ToArray());
+                }
+                foreach (var kv in bad)
+                {
+                    bool threw = false, accepted = false; string why = null;
+                    try { accepted = CreatureCode.TryDecode(kv.Value, out var junk, out why); }
+                    catch (System.Exception) { threw = true; }
+                    Check($"código inválido ({kv.Key}): se rechaza con un motivo y sin errores", !threw && !accepted && !string.IsNullOrEmpty(why), $"({why})");
+                }
+                CreatureStore.Clear();
+                AccessoryStore.Restore(new List<AccessoryData>());
             }
 
             sb.AppendLine(fails == 0 ? "RESULTADO: todo OK" : $"RESULTADO: {fails} FALLOS");
@@ -980,6 +1213,7 @@ namespace CardboardPets.EditorTools
         class FakeTable : ITableContext
         {
             public Rect mat;
+            public Rect TableRect => mat;
             public float SurfaceY => 2f;
             public Rect MatRect => mat;
             public float CameraYaw => 0f;

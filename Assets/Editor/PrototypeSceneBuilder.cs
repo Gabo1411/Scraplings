@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using CardboardPets.Core;
+using CardboardPets.Menu;
 using CardboardPets.Painting;
 using CardboardPets.Table;
 using CardboardPets.Viewer;
@@ -20,6 +21,7 @@ namespace CardboardPets.EditorTools
         public static void BuildAll()
         {
             Directory.CreateDirectory(ScenesDir);
+            string p0 = BuildScene(SceneNames.Menu, typeof(MainMenuController));
             string p1 = BuildScene(SceneNames.Recorte, typeof(WorkshopController));
             string p2 = BuildScene(SceneNames.Extrusion, typeof(ExtrusionViewer));
             string p3 = BuildScene(SceneNames.Personalizar, typeof(PaintController));
@@ -29,6 +31,7 @@ namespace CardboardPets.EditorTools
 
             EditorBuildSettings.scenes = new[]
             {
+                new EditorBuildSettingsScene(p0, true),
                 new EditorBuildSettingsScene(p1, true),
                 new EditorBuildSettingsScene(p2, true),
                 new EditorBuildSettingsScene(p3, true),
@@ -36,7 +39,17 @@ namespace CardboardPets.EditorTools
                 new EditorBuildSettingsScene(p4, true),
             };
             AssetDatabase.SaveAssets();
-            Debug.Log("[CardboardPets] Escenas generadas: " + p1 + ", " + p2 + ", " + p3 + ", " + pa + ", " + p4);
+            Debug.Log("[CardboardPets] Escenas generadas: " + p0 + ", " + p1 + ", " + p2 + ", " + p3 + ", " + pa + ", " + p4);
+        }
+
+        /// <summary>Solo el menú de inicio (no pisa las otras escenas).</summary>
+        [MenuItem("CardboardPets/Build Menu Scene")]
+        public static void BuildMenuOnly()
+        {
+            Directory.CreateDirectory(ScenesDir);
+            BuildScene(SceneNames.Menu, typeof(MainMenuController));
+            BuildSettingsGuard.Ensure();
+            AssetDatabase.SaveAssets();
         }
 
         static string BuildScene(string sceneName, Type controllerType, Action<Component> configure = null)

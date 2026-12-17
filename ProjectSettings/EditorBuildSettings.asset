@@ -6,13 +6,23 @@ EditorBuildSettings:
   serializedVersion: 2
   m_Scenes:
   - enabled: 1
+    path: Assets/Scenes/P0_Menu.unity
+    guid: a66fcc84c322ba4489397bc4261d4059
+  - enabled: 1
     path: Assets/Scenes/P1_Recorte.unity
     guid: d7dda0f202ef9234ca3a0a10dff758b8
   - enabled: 1
     path: Assets/Scenes/P2_Extrusion.unity
     guid: 118b9ce0bc07ce8468d7b91c00c045d5
   - enabled: 1
-    path: Assets/Scenes/P3_Pintura.unity
+    path: Assets/Scenes/P3_Accesorios.unity
+    guid: 837171c1ae1fc4d4283b1d74706dabf6
+  - enabled: 1
+    path: Assets/Scenes/P3_Personalizar.unity
     guid: 320f610ec3defe749b72c7aa9993dc48
-  m_configObjects: {}
+  - enabled: 1
+    path: Assets/Scenes/P4_Mesa.unity
+    guid: e04ed186d9a205b4295b15e5e5953a97
+  m_configObjects:
+    com.unity.dt.app-ui: {fileID: 11400000, guid: 1b1c20d82303e4b5781c3ef50ac1449f, type: 2}
   m_UseUCBPForAssetBundles: 0

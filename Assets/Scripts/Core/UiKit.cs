@@ -393,7 +393,7 @@ namespace CardboardPets.Core
         // ------------------------------------------------------------------ Indicador de pasos
 
         public static readonly string[] StepNames = { "Dibujar", "Cortar", "Extruir", "Pintar", "Mesa" };
-        public const int StepDraw = 0, StepCut = 1, StepExtrude = 2, StepPaint = 3, StepTable = 4;
+        public const int StepDraw = 0, StepCut = 1, StepExtrude = 2, StepPaint = 3, StepTable = 4, StepMenu = 5;
 
         /// <summary>Escena a la que lleva cada paso (Dibujar y Cortar son la misma: el taller).</summary>
         public static string SceneForStep(int step)
@@ -403,6 +403,7 @@ namespace CardboardPets.Core
                 case StepDraw: case StepCut: return SceneNames.Recorte;
                 case StepExtrude: return SceneNames.Extrusion;
                 case StepPaint: return SceneNames.Personalizar;
+                case StepMenu: return SceneNames.Menu;
                 default: return SceneNames.Mesa;
             }
         }
@@ -414,7 +415,7 @@ namespace CardboardPets.Core
         public static bool StepEnabled(int step, int current)
         {
             if (step == current) return false;
-            if (step == StepTable || step == StepDraw) return true;
+            if (step == StepTable || step == StepDraw || step == StepMenu) return true;
             return ShapeStore.HasShape;
         }
 
@@ -449,6 +450,12 @@ namespace CardboardPets.Core
                     Hint(i == current ? "Estás en este paso" : enabled ? $"Ir a <b>{StepNames[i]}</b>" : "Todavía no hay una pieza recortada");
             }
             AddBlock(new Rect(x0 - 6f, y - 4f, total + 12f, pillH + 8f));
+
+            // "Inicio": vuelve al menú principal.
+            var home = new Rect(10f, y, 66f, pillH);
+            if (GUI.Button(home, "Inicio", pillTodo)) clicked = StepMenu;
+            if (home.Contains(Event.current.mousePosition)) Hint("Volver al menú principal");
+            AddBlock(new Rect(home.x - 4f, home.y - 4f, home.width + 8f, home.height + 8f));
             return clicked;
         }
 

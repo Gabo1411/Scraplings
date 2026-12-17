@@ -1,0 +1,285 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
+using System.Text;
+using UnityEngine;
+
+namespace CardboardPets.Core
+{
+    /// <summary>
+    /// Código para compartir una criatura: todo lo que la define (forma, grosor, pintura, capa de pintura para poder
+    /// editarla, accesorios y su colocación, nombre) va dentro del propio texto, comprimido y en Base64. No hace falta
+    /// ningún servidor: se copia, se manda por donde se quiera y quien lo recibe lo pega en su mesa y la criatura aparece.
+    /// Formato: "SCRAP1-" + Base64(GZip(datos binarios)).
+    /// </summary>
+    public static class CreatureCode
+    {
+        public const string Prefix = "SCRAP1-";
+        const byte FormatVersion = 1;
+
+        // Límites al leer un código ajeno: que uno corrupto o malicioso no pueda agotar la memoria.
+        const int MaxPoints = 4000, MaxTexSide = 2048, MaxAccessories = 64, MaxPlaced = 200, MaxBytes = 32 * 1024 * 1024;
+
+        // ------------------------------------------------------------------ Crear el código
+
+        /// <summary>Convierte una criatura en su código.</summary>
+        public static string Encode(CreatureData c)
+        {
+            if (c == null) throw new ArgumentNullException(nameof(c));
+            using (var ms = new MemoryStream())
+            {
+                using (var gz = new GZipStream(ms, System.IO.Compression.CompressionLevel.Optimal, true))
+                using (var w = new BinaryWriter(gz, Encoding.UTF8))
+                {
+                    w.Write(FormatVersion);
+                    w.Write(c.Name ?? "");
+                    w.Write(c.Thickness);
+                    WritePolygon(w, c.Polygon);
+                    WriteTexture(w, c.Face);
+
+                    var layer = c.LoadLayer(out int layerSize);
+                    if (layer != null && layerSize > 0 && layer.Length == layerSize * layerSize)
+                    {
+                        w.Write(true);
+                        w.Write(layerSize);
+                        var tex = new Texture2D(layerSize, layerSize, TextureFormat.RGBA32, false);
+                        tex.SetPixels32(layer);
+                        WriteBytes(w, tex.EncodeToPNG());
+                        Scenery.Kill(tex);
+                    }
+                    else w.Write(false);
+
+                    // Los accesorios distintos una sola vez (una criatura puede llevar el mismo varias veces).
+                    var unique = new List<AccessoryData>();
+                    foreach (var p in c.Accessories)
+                        if (p.Data != null && !unique.Contains(p.Data)) unique.Add(p.Data);
+                    w.Write(unique.Count);
+                    foreach (var a in unique)
+                    {
+                        w.Write(a.Id ?? "");
+                        w.Write(a.Name ?? "");
+                        w.Write(a.Thickness);
+                        WritePolygon(w, a.Polygon);
+                        WriteTexture(w, a.Face);
+                    }
+                    var placed = new List<PlacedAccessory>();
+                    foreach (var p in c.Accessories) if (p.Data != null) placed.Add(p);
+                    w.Write(placed.Count);
+                    foreach (var p in placed)
+                    {
+                        w.Write(unique.IndexOf(p.Data));
+                        WriteVec(w, p.Position);
+                        w.Write(p.Rotation.x); w.Write(p.Rotation.y); w.Write(p.Rotation.z); w.Write(p.Rotation.w);
+                        WriteVec(w, p.Scale);
+                    }
+                }
+                return Prefix + Convert.ToBase64String(ms.ToArray());
+            }
+        }
+
+        // ------------------------------------------------------------------ Leer el código
+
+        /// <summary>
+        /// Lee un código (tolera espacios, saltos de línea y texto alrededor). Si es válido devuelve una criatura NUEVA
+        /// (con otro identificador, sin posición: llega a la mesa con humo) y la bandeja no cambia. Si no, false y el motivo.
+        /// Los accesorios que ya existen aquí (mismo identificador) se reutilizan; los nuevos quedan solo en la criatura.
+        /// </summary>
+        public static bool TryDecode(string text, out CreatureData creature, out string error)
+        {
+            creature = null;
+            error = null;
+            if (string.IsNullOrWhiteSpace(text)) { error = "No hay ningún código copiado."; return false; }
+            int start = text.IndexOf(Prefix, StringComparison.Ordinal);
+            if (start < 0) { error = "Eso no parece un código de Scrapling."; return false; }
+
+            var b64 = new StringBuilder(text.Length - start - Prefix.Length);
+            for (int i = start + Prefix.Length; i < text.Length; i++)
+            {
+                char ch = text[i];
+                if (char.IsWhiteSpace(ch)) continue;
+                if (char.IsLetterOrDigit(ch) || ch == '+' || ch == '/' || ch == '=') b64.Append(ch);
+                else break;                                           // terminó el código (había más texto después)
+            }
+
+            var created = new List<UnityEngine.Object>();            // texturas ya creadas: se liberan si algo falla
+            try
+            {
+                byte[] raw = Convert.FromBase64String(b64.ToString());
+                byte[] data = Inflate(raw);
+                using (var r = new BinaryReader(new MemoryStream(data), Encoding.UTF8))
+                {
+                    byte version = r.ReadByte();
+                    if (version > FormatVersion) { error = "El código es de una versión más nueva del juego."; return false; }
+
+                    var c = new CreatureData
+                    {
+                        Name = Clean(r.ReadString(), 20, CreatureStore.DefaultName),
+                        Thickness = Mathf.Clamp(Finite(r.ReadSingle()), 0.05f, 2f),
+                        Polygon = ReadPolygon(r),
+                    };
+                    c.Face = ReadTexture(r, created);
+
+                    if (r.ReadBoolean())
+                    {
+                        int size = r.ReadInt32();
+                        if (size < 1 || size > MaxTexSide) throw new InvalidDataException("capa");
+                        var tex = LoadImage(ReadBytes(r), created);
+                        if (tex.width != size || tex.height != size) throw new InvalidDataException("capa");
+                        c.PaintLayer = tex.GetPixels32();
+                        c.PaintLayerSize = size;
+                        Scenery.Kill(tex); created.Remove(tex);
+                    }
+
+                    int count = r.ReadInt32();
+                    if (count < 0 || count > MaxAccessories) throw new InvalidDataException("accesorios");
+                    var pieces = new List<AccessoryData>();
+                    for (int i = 0; i < count; i++)
+                    {
+                        string id = r.ReadString();
+                        string name = Clean(r.ReadString(), 20, AccessoryStore.DefaultName);
+                        float thickness = Mathf.Clamp(Finite(r.ReadSingle()), 0.005f, 1f);
+                        var poly = ReadPolygon(r);
+                        var face = ReadTexture(r, created);
+                        var existing = FindAccessory(id);
+                        if (existing != null) { pieces.Add(existing); if (face != null) { Scenery.Kill(face); created.Remove(face); } }
+                        else pieces.Add(new AccessoryData { Id = string.IsNullOrEmpty(id) ? Guid.NewGuid().ToString("N") : id, Name = name, Polygon = poly, Thickness = thickness, Face = face });
+                    }
+
+                    int placedCount = r.ReadInt32();
+                    if (placedCount < 0 || placedCount > MaxPlaced) throw new InvalidDataException("colocación");
+                    for (int i = 0; i < placedCount; i++)
+                    {
+                        int index = r.ReadInt32();
+                        var pos = ReadVec(r);
+                        var rot = new Quaternion(Finite(r.ReadSingle()), Finite(r.ReadSingle()), Finite(r.ReadSingle()), Finite(r.ReadSingle()));
+                        var scale = ReadVec(r);
+                        if (index < 0 || index >= pieces.Count) throw new InvalidDataException("colocación");
+                        if (Mathf.Abs(rot.x) + Mathf.Abs(rot.y) + Mathf.Abs(rot.z) + Mathf.Abs(rot.w) < 1e-4f) rot = Quaternion.identity;
+                        c.Accessories.Add(new PlacedAccessory { Data = pieces[index], Position = pos, Rotation = rot.normalized, Scale = scale });
+                    }
+                    creature = c;
+                    return true;
+                }
+            }
+            catch (Exception e)
+            {
+                foreach (var o in created) if (o != null) Scenery.Kill(o);
+                creature = null;
+                error = e is FormatException || e is InvalidDataException || e is EndOfStreamException || e is IOException
+                    ? "El código está incompleto o dañado."
+                    : "No se pudo leer el código (" + e.GetType().Name + ").";
+                return false;
+            }
+        }
+
+        /// <summary>Un accesorio que ya existe aquí con ese identificador (en la bandeja o en alguna criatura).</summary>
+        static AccessoryData FindAccessory(string id)
+        {
+            if (string.IsNullOrEmpty(id)) return null;
+            foreach (var a in AccessoryStore.Library) if (a.Id == id) return a;
+            foreach (var c in CreatureStore.All)
+                foreach (var p in c.Accessories) if (p.Data != null && p.Data.Id == id) return p.Data;
+            return null;
+        }
+
+        // ------------------------------------------------------------------ Piezas del formato
+
+        static float Finite(float v)
+        {
+            if (float.IsNaN(v) || float.IsInfinity(v)) throw new InvalidDataException("número");
+            return v;
+        }
+
+        static string Clean(string s, int max, string fallback)
+        {
+            s = (s ?? "").Trim();
+            var sb = new StringBuilder();
+            foreach (char ch in s) if (!char.IsControl(ch)) sb.Append(ch);
+            s = sb.ToString();
+            if (s.Length > max) s = s.Substring(0, max);
+            return s.Length == 0 ? fallback : s;
+        }
+
+        static void WriteVec(BinaryWriter w, Vector3 v) { w.Write(v.x); w.Write(v.y); w.Write(v.z); }
+        static Vector3 ReadVec(BinaryReader r) => new Vector3(Finite(r.ReadSingle()), Finite(r.ReadSingle()), Finite(r.ReadSingle()));
+
+        static void WritePolygon(BinaryWriter w, Vector2[] poly)
+        {
+            poly = poly ?? new Vector2[0];
+            w.Write(poly.Length);
+            foreach (var p in poly) { w.Write(p.x); w.Write(p.y); }
+        }
+
+        static Vector2[] ReadPolygon(BinaryReader r)
+        {
+            int n = r.ReadInt32();
+            if (n < 3 || n > MaxPoints) throw new InvalidDataException("polígono");
+            var poly = new Vector2[n];
+            for (int i = 0; i < n; i++)
+            {
+                float x = Finite(r.ReadSingle()), y = Finite(r.ReadSingle());
+                if (Mathf.Abs(x) > 1000f || Mathf.Abs(y) > 1000f) throw new InvalidDataException("polígono");
+                poly[i] = new Vector2(x, y);
+            }
+            return poly;
+        }
+
+        static void WriteBytes(BinaryWriter w, byte[] bytes) { w.Write(bytes.Length); w.Write(bytes); }
+
+        static byte[] ReadBytes(BinaryReader r)
+        {
+            int n = r.ReadInt32();
+            if (n < 0 || n > MaxBytes || n > r.BaseStream.Length - r.BaseStream.Position) throw new InvalidDataException("tamaño");
+            return r.ReadBytes(n);
+        }
+
+        /// <summary>Textura: 0 = ninguna; 1 = PNG (sin pérdida); 2 = JPG (más chica, para el cartón con fibra). Se elige la mejor.</summary>
+        static void WriteTexture(BinaryWriter w, Texture2D tex)
+        {
+            if (tex == null) { w.Write((byte)0); return; }
+            byte[] png = tex.EncodeToPNG();
+            bool opaque = true;
+            foreach (var px in tex.GetPixels32()) if (px.a < 255) { opaque = false; break; }
+            byte[] jpg = opaque ? tex.EncodeToJPG(90) : null;
+            // El PNG se prefiere (sin pérdida) salvo que el JPG sea mucho más chico.
+            if (jpg != null && png.Length > jpg.Length * 1.3f) { w.Write((byte)2); WriteBytes(w, jpg); }
+            else { w.Write((byte)1); WriteBytes(w, png); }
+        }
+
+        static Texture2D ReadTexture(BinaryReader r, List<UnityEngine.Object> created)
+        {
+            byte kind = r.ReadByte();
+            if (kind == 0) return null;
+            if (kind != 1 && kind != 2) throw new InvalidDataException("textura");
+            return LoadImage(ReadBytes(r), created);
+        }
+
+        static Texture2D LoadImage(byte[] bytes, List<UnityEngine.Object> created)
+        {
+            var tex = new Texture2D(2, 2, TextureFormat.RGBA32, true) { wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Bilinear };
+            created.Add(tex);
+            if (!tex.LoadImage(bytes)) throw new InvalidDataException("imagen");
+            if (tex.width > MaxTexSide || tex.height > MaxTexSide) throw new InvalidDataException("imagen demasiado grande");
+            return tex;
+        }
+
+        /// <summary>Descomprime con un tope de tamaño (un código malicioso no puede inflarse sin límite).</summary>
+        static byte[] Inflate(byte[] raw)
+        {
+            using (var input = new MemoryStream(raw))
+            using (var gz = new GZipStream(input, CompressionMode.Decompress))
+            using (var output = new MemoryStream())
+            {
+                var buf = new byte[64 * 1024];
+                int n;
+                while ((n = gz.Read(buf, 0, buf.Length)) > 0)
+                {
+                    output.Write(buf, 0, n);
+                    if (output.Length > MaxBytes) throw new InvalidDataException("demasiado grande");
+                }
+                return output.ToArray();
+            }
+        }
+    }
+}

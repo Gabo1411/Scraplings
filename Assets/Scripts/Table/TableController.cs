@@ -26,6 +26,9 @@ namespace CardboardPets.Table
 
         public float SurfaceY => tableHeight + MatThickness;
         public Rect MatRect { get; private set; }
+        public Rect TableRect => topRect;
+        /// <summary>Hasta dónde puede caer algo que sale de la mesa (con margen de las paredes).</summary>
+        static Rect RoomRect => new Rect(-(RoomBuilder.HalfX - 1.5f), -(RoomBuilder.HalfZ - 1.5f), (RoomBuilder.HalfX - 1.5f) * 2f, (RoomBuilder.HalfZ - 1.5f) * 2f);
         public float CameraYaw => sYaw;
 
         Rect topRect;
@@ -47,6 +50,12 @@ namespace CardboardPets.Table
 
         Rect panelRect;
         string status = "";
+
+        // juguetes
+        const string BallPref = "toys.ball";
+        BallToy ball;
+        BallToy heldBall;
+        bool CursorOverBall;
 
         // ------------------------------------------------------------------ Setup
 
@@ -81,6 +90,7 @@ namespace CardboardPets.Table
             sYaw = camYaw = 0f;
 
             foreach (var data in CreatureStore.All) SpawnActor(data);
+            if (PlayerPrefs.GetInt(BallPref, 0) == 1) SpawnBall(false);
             ApplyCamera(0f);
         }
 
@@ -223,7 +233,7 @@ namespace CardboardPets.Table
                 if (a == null || a.Data == null) continue;
                 a.Data.HasPosition = true;
                 // Si estaba en el suelo o tendida, se guarda en el centro de la mesa (vuelve de pie).
-                Vector2 g = a.IsDownOrAway ? Vector2.zero : a.Ground;
+                Vector2 g = a.IsDownOrAway ? (a.OnTable ? a.BodyGround : Vector2.zero) : a.Ground;
                 a.Data.Position = new Vector3(g.x, 0f, g.y);
             }
         }
@@ -243,6 +253,14 @@ namespace CardboardPets.Table
         // ITableContext
         public Vector2 PickWanderTarget(CreatureActor who)
         {
+            // Si hay una pelota en la mesa, a veces van hacia ella (a jugar).
+            if (BallOnTable && Random.value < 0.45f)
+            {
+                Vector2 bg = ball.Ground;
+                Vector2 away = who.Ground - bg;
+                away = away.sqrMagnitude > 1e-4f ? away.normalized : Vector2.right;
+                return bg + away * (who.HalfWidth + BallToy.Radius + 0.1f);
+            }
             float margin = Mathf.Max(0.3f, who.HalfWidth + 0.2f);
             Rect r = MatRect;
             float x0 = r.xMin + margin, x1 = Mathf.Max(x0, r.xMax - margin);
@@ -331,6 +349,7 @@ namespace CardboardPets.Table
 
             foreach (var a in actors) if (a != null) a.Tick(dt);
             Separate(dt);
+            TickToys(dt);
             RespawnFallen();
             TickBin(dt);
             RemoveTrashed();
@@ -345,7 +364,10 @@ namespace CardboardPets.Table
         {
             foreach (var a in actors)
             {
-                if (a == null || !a.ReadyToRespawn) continue;
+                if (a == null) continue;
+                // Quedó sobre la mesa (la lanzaron hacia adentro, o la golpearon sin sacarla): se para ahí mismo.
+                if (a.ReadyToStandInPlace) { Debug.Log($"[Mesa] «{a.Data.Name}» se para donde cayó"); a.StandUpInPlace(); continue; }
+                if (!a.ReadyToRespawn) continue;
                 SmokePuff.Spawn(a.transform.position + Vector3.up * 0.2f, 0.9f);             // desaparece del suelo...
                 Vector2 pos = actors.Count > 1 ? Random.insideUnitCircle * 1.2f : Vector2.zero;
                 a.AppearOnTable(pos);                                                         // ...y aparece en la mesa
@@ -359,8 +381,9 @@ namespace CardboardPets.Table
             float progress = -1f;
             foreach (var a in actors)
                 if (a != null && a.CurrentMode == CreatureActor.Mode.Trashed) { progress = Mathf.Max(progress, a.TrashProgress); }
-            bool hovering = held != null && CursorOverBin();
-            bin.Tick(dt, hovering, progress, held != null);
+            bool anyHeld = held != null || heldBall != null;
+            bool hovering = anyHeld && CursorOverBin();
+            bin.Tick(dt, hovering, progress, anyHeld);
         }
 
         void HandleCamera(float dt, bool overUi)
@@ -455,6 +478,32 @@ namespace CardboardPets.Table
             if (a.Data != null && a.Data.Name != nameAtSelect) SaveNow();
         }
 
+        /// <summary>Copia al portapapeles el código que contiene toda la criatura.</summary>
+        void CopyCode(CreatureActor a)
+        {
+            try
+            {
+                string code = CreatureCode.Encode(a.Data);
+                GUIUtility.systemCopyBuffer = code;
+                UiKit.Toast($"Código de «{a.Data.Name}» copiado ({Mathf.Max(1, code.Length / 1024)} KB)", 3f);
+            }
+            catch (System.Exception e)
+            {
+                Debug.LogWarning("[CardboardPets] No se pudo crear el código: " + e.Message);
+                UiKit.Toast("No se pudo crear el código", 3f);
+            }
+        }
+
+        /// <summary>Lee el código del portapapeles y hace aparecer la criatura en la mesa (con humo, como las nuevas).</summary>
+        void ImportCode()
+        {
+            if (!CreatureCode.TryDecode(GUIUtility.systemCopyBuffer, out var data, out string error)) { UiKit.Toast(error, 3.5f); return; }
+            CreatureStore.AddExisting(data);
+            SpawnActor(data);
+            SaveNow();
+            UiKit.Toast($"«{data.Name}» llegó a la mesa", 3f);
+        }
+
         void TrashCreature(CreatureActor a)
         {
             if (a == null || !actors.Contains(a)) return;
@@ -482,20 +531,43 @@ namespace CardboardPets.Table
         {
             var ray = cam.ScreenPointToRay(Input.mousePosition);
 
+            if (heldBall != null) { HandleBallHeld(ray); return; }
+
             if (held == null)
             {
                 CreatureActor under = null;
+                float underDist = float.MaxValue;
                 Physics.SyncTransforms();
                 if (!overUi && Physics.Raycast(ray, out RaycastHit hit, 100f, 1 << CreatureActor.CreatureLayer, QueryTriggerInteraction.Collide))
+                {
                     under = hit.collider.GetComponentInParent<CreatureActor>();
+                    underDist = hit.distance;
+                }
 
                 if (under != null && !under.CanBeGrabbed) under = null;               // tendidas o cayendo: no se agarran
+                if (under == null) underDist = float.MaxValue;
+
+                // La pelota: si está más cerca que la criatura bajo el cursor, es la que se agarra.
+                BallToy ballUnder = null;
+                if (!overUi && ball != null && !ball.Held &&
+                    Physics.Raycast(ray, out RaycastHit bh, 100f, 1 << BallToy.BallLayer, QueryTriggerInteraction.Ignore) && bh.distance < underDist)
+                    ballUnder = ball;
+                if (ballUnder != null) under = null;
+                if (ball != null) ball.Hovered = ballUnder != null;
+
                 foreach (var a in actors) if (a != null) a.Hovered = a == under;
-                CursorOverCreature = under != null;
+                CursorOverCreature = under != null || ballUnder != null;
 
                 if (Input.GetKeyDown(KeyCode.Escape)) Deselect();
                 // Un clic en el vacío cierra la ficha y suelta el foco de los campos de texto.
                 if (!overUi && under == null && Input.GetMouseButtonDown(0)) { Deselect(); GUIUtility.keyboardControl = 0; }
+
+                if (ballUnder != null && Input.GetMouseButtonDown(0))
+                {
+                    heldBall = ballUnder;
+                    heldBall.Grab();
+                    return;
+                }
 
                 // Editar: doble click sobre la criatura, o la tecla E mientras se la señala.
                 bool typing = GUIUtility.keyboardControl != 0;
@@ -548,11 +620,133 @@ namespace CardboardPets.Table
                 {
                     // Soltada fuera de la mesa: pasa a ser un cuerpo rígido de cartón. Cae al suelo, rebota lo que rebotaría
                     // una pieza de verdad y queda tendida; luego reaparece en la mesa en esa misma pose.
-                    held.FallToFloor(new Rect(-(RoomBuilder.HalfX - 1.5f), -(RoomBuilder.HalfZ - 1.5f),
-                                              (RoomBuilder.HalfX - 1.5f) * 2f, (RoomBuilder.HalfZ - 1.5f) * 2f));
+                    held.FallToFloor(RoomRect);
                 }
                 held = null;
             }
+        }
+
+        // ------------------------------------------------------------------ Juguetes
+
+        /// <summary>La pelota está sobre la mesa (no en el aire fuera de ella ni en el suelo) y nadie la tiene en la mano.</summary>
+        bool BallOnTable => ball != null && !ball.Held && ball.Body.position.y > SurfaceY - 0.5f && topRect.Contains(ball.Ground);
+
+        Vector3 RandomBallSpot()
+        {
+            Rect r = MatRect;
+            return new Vector3(Random.Range(r.xMin + 1.5f, r.xMax - 1.5f), SurfaceY + 1.6f, Random.Range(r.yMin + 1.5f, r.yMax - 1.5f));
+        }
+
+        /// <summary>Herramienta de pruebas: saca la pelota y la dispara contra la primera criatura (para las capturas de la interfaz).</summary>
+        public void DebugBallShot()
+        {
+            SpawnBall(false);
+            if (actors.Count == 0 || actors[0] == null) return;
+            Vector2 t = actors[0].Ground;
+            ball.PlaceAt(new Vector3(t.x - 3.5f, SurfaceY + BallToy.Radius + 0.05f, t.y));
+            ball.Body.linearVelocity = new Vector3(9.5f, 0f, 0f);
+        }
+
+        void SpawnBall(bool announce)
+        {
+            if (ball != null) return;
+            Vector3 at = RandomBallSpot();
+            ball = BallToy.Create(transform, at);
+            PlayerPrefs.SetInt(BallPref, 1);
+            if (announce) { SmokePuff.Spawn(at, 0.8f); UiKit.Toast("Hay una pelota en la mesa"); }
+        }
+
+        void RemoveBall(bool announce)
+        {
+            if (ball == null) return;
+            if (announce) SmokePuff.Spawn(ball.transform.position, 0.8f);
+            if (heldBall == ball) heldBall = null;
+            Destroy(ball.gameObject);
+            ball = null;
+            PlayerPrefs.SetInt(BallPref, 0);
+        }
+
+        /// <summary>Cayó al suelo y quedó quieta: vuelve a la mesa con un puf.</summary>
+        void RespawnBall()
+        {
+            SmokePuff.Spawn(ball.transform.position + Vector3.up * 0.2f, 0.7f);
+            Vector3 at = RandomBallSpot();
+            ball.PlaceAt(at);
+            SmokePuff.Spawn(at, 0.7f);
+        }
+
+        void HandleBallHeld(Ray ray)
+        {
+            CursorOverCreature = true;
+            if (Input.GetMouseButton(0))
+            {
+                var plane = new Plane(Vector3.up, new Vector3(0f, SurfaceY + holdLift * 0.6f, 0f));
+                if (plane.Raycast(ray, out float enter))
+                {
+                    Vector3 p = ray.GetPoint(enter);
+                    Rect room = RoomRect;
+                    p.x = Mathf.Clamp(p.x, room.xMin, room.xMax);
+                    p.z = Mathf.Clamp(p.z, room.yMin, room.yMax);
+                    heldBall.HoldAt(p, Time.deltaTime);
+                }
+                return;
+            }
+            if (CursorOverBin()) { RemoveBall(true); UiKit.Toast("Pelota guardada"); }       // sobre el cesto: se guarda
+            else heldBall.Release();
+            heldBall = null;
+        }
+
+        /// <summary>La pelota con las criaturas: patadas, golpes y a veces se animan a jugar.</summary>
+        void TickToys(float dt)
+        {
+            if (ball == null) return;
+            if (heldBall == null && ball.Stranded(dt, SurfaceY)) RespawnBall();
+            if (ball.Held) return;
+
+            Physics.SyncTransforms();
+            bool onTable = BallOnTable;
+            foreach (var a in actors)
+            {
+                if (a == null) continue;
+                if (a.KickReady) { a.KickReady = false; DoKick(a); }
+
+                var contact = BallToy.ResolveContact(ball, a, RoomRect);
+                if (contact == BallToy.Contact.Knock)
+                {
+                    Debug.Log($"[Toys] la pelota derribó a «{a.Data.Name}»");
+                    SmokePuff.Spawn(Vector3.Lerp(ball.Body.position, a.transform.position + Vector3.up * 0.4f, 0.5f), 0.6f);
+                }
+
+                // Una criatura que está al lado de la pelota, a veces la patea.
+                if (onTable && a.CanKick && Vector2.Distance(a.Ground, ball.Ground) < a.HalfWidth + BallToy.Radius + 0.55f && Random.value < 1.4f * dt)
+                    a.BeginKick(ball.Ground);
+            }
+        }
+
+        /// <summary>El golpe de pie: hacia otra criatura (para tirársela) o hacia un punto cualquiera del tapete.</summary>
+        void DoKick(CreatureActor kicker)
+        {
+            if (!BallOnTable) return;
+            Vector2 from = ball.Ground, target;
+            bool aimed = false;
+            var targets = new List<CreatureActor>();
+            foreach (var o in actors)
+                if (o != null && o != kicker && o.IsStanding && Vector2.Distance(o.Ground, from) > 2.5f) targets.Add(o);
+
+            if (targets.Count > 0 && Random.value < 0.6f)
+            {
+                target = targets[Random.Range(0, targets.Count)].Ground + Random.insideUnitCircle * 0.3f;
+                aimed = true;                                  // se la tira a otra criatura: más fuerte, para que llegue con ganas
+            }
+            else
+            {
+                Rect r = MatRect;
+                target = new Vector2(Random.Range(r.xMin + 1.5f, r.xMax - 1.5f), Random.Range(r.yMin + 1.5f, r.yMax - 1.5f));
+            }
+            Vector2 d = target - from;
+            float dist = d.magnitude;
+            Vector2 dir = Quaternion.Euler(0f, 0f, Random.Range(-9f, 9f)) * (dist > 0.01f ? d / dist : Vector2.right);
+            ball.Kick(dir, Mathf.Clamp(aimed ? BallToy.AimedSpeedFor(dist) : BallToy.KickSpeedFor(dist), 3f, 12f));
         }
 
         /// <summary>Punto (X,Z) del rayo del cursor sobre el plano a la altura del punto más alto de la criatura sostenida.</summary>
@@ -604,11 +798,12 @@ namespace CardboardPets.Table
             // Si la criatura de la ficha ya no está (cayó, se borró...), se cierra.
             if (selected != null && (selected.IsGone || !actors.Contains(selected) || !selected.CanBeGrabbed)) selected = null;
 
-            UiKit.Hint(held != null ? "Suéltala sobre la mesa · fuera de la mesa cae al suelo · arrástrala al cesto para borrarla"
+            UiKit.Hint(heldBall != null ? "Suelta la pelota · muévela rápido y suéltala para <b>tirarla</b> · sobre el cesto se guarda"
+                     : held != null ? "Suéltala sobre la mesa · fuera de la mesa cae al suelo · arrástrala al cesto para borrarla"
                      : selected != null ? "<b>Esc</b> cerrar la ficha · <b>E</b> editar · escribe arriba para cambiar el nombre"
                      : "<b>Clic</b> agarrar y mover · <b>Doble clic</b> o <b>E</b> editar · <b>Clic der</b> rotar la vista · <b>Clic central</b> o <b>WASD</b> desplazar · <b>Rueda</b> zoom");
 
-            panelRect = new Rect(10, 52, 250, 232);
+            panelRect = new Rect(10, 52, 250, 322);
             UiTheme.BeginPanel(ref panelRect, "Sala de estar");
 
             GUILayout.Label($"Criaturas en la mesa: {actors.Count}");
@@ -616,6 +811,13 @@ namespace CardboardPets.Table
                                                  : "<color=#d8c7a8>Guardado automático activado</color>");
 
             GUILayout.FlexibleSpace();
+            if (GUILayout.Button(ball == null ? "Sacar la pelota" : "Guardar la pelota"))
+            {
+                if (ball == null) SpawnBall(true); else { RemoveBall(true); UiKit.Toast("Pelota guardada"); }
+            }
+            if (GUILayout.Button("Importar código")) ImportCode();
+            if (Event.current.type == EventType.Repaint && GUILayoutUtility.GetLastRect().Contains(Event.current.mousePosition))
+                UiKit.Hint("Pega aquí una criatura: usa el código que copiaste con <b>Copiar código</b> (el que está en el portapapeles)");
             // Hacer una criatura nueva en el taller (parte de un cartón limpio).
             if (GUILayout.Button("+  Nueva criatura", GUILayout.Height(34))) { SaveNow(); ShapeStore.Clear(); SceneManager.LoadScene(SceneNames.Recorte); }
             if (GUILayout.Button("Agregar criatura de prueba")) AddTestCreature();
@@ -651,7 +853,7 @@ namespace CardboardPets.Table
             if (sp.z <= 0f) return;
             Vector2 anchor = new Vector2(sp.x / s, (Screen.height - sp.y) / s);
 
-            const float w = 244f, h = 112f;
+            const float w = 244f, h = 156f;
             var r = new Rect(Mathf.Clamp(anchor.x - w * 0.5f, 10f, Mathf.Max(10f, gs.x - w - 10f)),
                              Mathf.Clamp(anchor.y - h - 20f, 50f, Mathf.Max(50f, gs.y - h - 70f)), w, h);
             GUI.Box(r, GUIContent.none);
@@ -665,6 +867,10 @@ namespace CardboardPets.Table
             var del = new Rect(edit.xMax + 6f, edit.y, edit.width, 40f);
             if (GUI.Button(edit, "Editar")) EditCreature(selected);
             if (edit.Contains(Event.current.mousePosition)) UiKit.Hint("<b>Editar</b>: pintura, accesorios y nombre (o doble clic / <b>E</b>)");
+            var share = new Rect(r.x + 12f, r.y + 104f, w - 24f, 40f);
+            if (GUI.Button(share, "Copiar código")) CopyCode(selected);
+            if (share.Contains(Event.current.mousePosition))
+                UiKit.Hint("Copia un <b>código</b> con toda la criatura: pégalo en otra partida con <b>Importar código</b>");
             if (GUI.Button(del, "Borrar"))
             {
                 var target = selected;

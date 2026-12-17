@@ -9,6 +9,7 @@ namespace CardboardPets.Table
     {
         float SurfaceY { get; }
         Rect MatRect { get; }                      // x = X del mundo, y = Z del mundo
+        Rect TableRect { get; }                    // el tablero completo (el tapete más el borde de madera)
         float CameraYaw { get; }                   // grados
         Vector2 PickWanderTarget(CreatureActor who);
     }
@@ -311,8 +312,34 @@ namespace CardboardPets.Table
         /// </summary>
         public void FallToFloor(Rect room)
         {
+            // Conserva lo que traía el cursor al soltarla y un pequeñísimo giro al azar (nada cae perfectamente recto).
+            Vector3 v = Vector3.ClampMagnitude(new Vector3(gVel.x, 0f, gVel.y), 18f);
+            Vector3 w = new Vector3(Random.Range(-1.2f, 1.2f), Random.Range(-0.5f, 0.5f), Random.Range(-0.6f, 0.6f));
+            BecomeBody(room, v, w, 0f);
+        }
+
+        /// <summary>
+        /// Un golpe (la pelota): sale despedida en la dirección del golpe y se vuelca como cuando se la tira de la mesa.
+        /// Si queda sobre la mesa se para donde cayó; si sale volando, cae al suelo y reaparece.
+        /// </summary>
+        public void Knock(Vector3 hitVelocity, Rect room)
+        {
+            Vector3 flat = new Vector3(hitVelocity.x, 0f, hitVelocity.z);
+            float speed = flat.magnitude;
+            Vector3 dir = speed > 1e-3f ? flat / speed : Vector3.forward;
+            Vector3 v = Vector3.ClampMagnitude(flat * 0.7f, 14f) + Vector3.up * Mathf.Clamp(2.5f + speed * 0.25f, 3f, 6f);
+            // El pie se queda y la cabeza sigue al golpe: gira alrededor del eje horizontal perpendicular a la dirección.
+            Vector3 w = Vector3.Cross(Vector3.up, dir) * Mathf.Clamp(speed * 0.7f, 3.5f, 9f)
+                      + new Vector3(Random.Range(-0.6f, 0.6f), Random.Range(-1.2f, 1.2f), Random.Range(-0.6f, 0.6f));
+            BecomeBody(room, v, w, 0.1f);
+        }
+
+        void BecomeBody(Rect room, Vector3 startVelocity, Vector3 startAngular, float liftBoost)
+        {
             CurrentMode = Mode.FloorFall;
             Hovered = false;
+            Lift += liftBoost;                              // un respiro sobre el tapete: no nace tocando la mesa
+            OnTable = false;
             Ground = new Vector2(Mathf.Clamp(Ground.x, room.xMin, room.xMax), Mathf.Clamp(Ground.y, room.yMin, room.yMax));
 
             // La selección con el cursor ya no aplica y no debe chocar con nada.
@@ -377,9 +404,8 @@ namespace CardboardPets.Table
             rb.interpolation = RigidbodyInterpolation.Interpolate;
             rb.maxLinearVelocity = 16f;                     // una lámina tan fina no debe cruzar el suelo en un solo paso
             rb.maxDepenetrationVelocity = 4f;
-            // Conserva lo que traía el cursor al soltarla y un pequeñísimo giro al azar (nada cae perfectamente recto).
-            rb.linearVelocity = Vector3.ClampMagnitude(new Vector3(gVel.x, 0f, gVel.y), 18f);
-            rb.angularVelocity = new Vector3(Random.Range(-1.2f, 1.2f), Random.Range(-0.5f, 0.5f), Random.Range(-0.6f, 0.6f));
+            rb.linearVelocity = startVelocity;
+            rb.angularVelocity = startAngular;
 
             physTimer = 0f;
             restTimer = 0f;
@@ -416,6 +442,8 @@ namespace CardboardPets.Table
             rb.isKinematic = true;
             poseRot = transform.rotation;
             restOffsetY = transform.position.y - low;                         // del origen a su punto más bajo
+            // ¿Quedó apoyada sobre la mesa (lanzada hacia adentro, o golpeada sin salir)? Entonces no es una caída.
+            OnTable = low > ctx.SurfaceY - 0.3f && ctx.TableRect.Contains(new Vector2(transform.position.x, transform.position.z));
             CurrentMode = Mode.FloorLying;
             lieTimer = 0f;
         }
@@ -425,12 +453,8 @@ namespace CardboardPets.Table
         /// <summary>Reaparece sobre la mesa tendida igual que cayó (misma pose), con un "pop".</summary>
         public void AppearOnTable(Vector2 ground)
         {
-            if (hullGo != null) { Scenery.Kill(hullGo); hullGo = null; hullCol = null; }
-            if (hullMesh != null) { Scenery.Kill(hullMesh); hullMesh = null; }
-            foreach (var (mesh, _) in accessoryHulls) if (mesh != null) Scenery.Kill(mesh);
-            accessoryHulls.Clear();
-            if (rb != null) { Scenery.Kill(rb); rb = null; }
-
+            DropBody();
+            OnTable = false;
             Ground = ground;
             Lift = restOffsetY;                          // su punto más bajo apoya sobre el tapete
             landSquash = 0f;
@@ -439,6 +463,40 @@ namespace CardboardPets.Table
             lieTimer = 0f;
             spawnT = 0f;
             popScale = 0f;
+        }
+
+        /// <summary>Quita el cuerpo físico (cascos y Rigidbody): vuelve a moverse por su cuenta.</summary>
+        void DropBody()
+        {
+            if (hullGo != null) { Scenery.Kill(hullGo); hullGo = null; hullCol = null; }
+            if (hullMesh != null) { Scenery.Kill(hullMesh); hullMesh = null; }
+            foreach (var (mesh, _) in accessoryHulls) if (mesh != null) Scenery.Kill(mesh);
+            accessoryHulls.Clear();
+            if (rb != null) { Scenery.Kill(rb); rb = null; }
+        }
+
+        /// <summary>Quedó tendida sobre la mesa (no en el suelo).</summary>
+        public bool OnTable { get; private set; }
+
+        /// <summary>Quedó sobre la mesa y ya pasó un instante: puede pararse ahí mismo.</summary>
+        public bool ReadyToStandInPlace => CurrentMode == Mode.FloorLying && OnTable && lieTimer >= 0.35f;
+
+        /// <summary>Dónde está (X, Z) mientras es un cuerpo físico o está tendida.</summary>
+        public Vector2 BodyGround => new Vector2(transform.position.x, transform.position.z);
+
+        /// <summary>Se para en el mismo lugar donde quedó sobre la mesa, sin humo ni aparecer en otro sitio, y sigue como siempre.</summary>
+        public void StandUpInPlace()
+        {
+            DropBody();
+            Ground = BodyGround;
+            Lift = restOffsetY;                          // su punto más bajo apoya sobre el tapete
+            landSquash = 0f;
+            squash = 1f;
+            CurrentMode = Mode.Lying;
+            lieTimer = 0.35f;                            // ya estaba tendida un rato: solo la pausa antes de pararse
+            spawnT = 1f;
+            popScale = 1f;
+            OnTable = false;
         }
 
         void TickLying(float dt)
@@ -488,12 +546,47 @@ namespace CardboardPets.Table
             vy = 0f;
         }
 
+        // ---- juguetes: patear la pelota
+
+        /// <summary>Segundos hasta que pueda volver a patear (para que no sea una metralleta).</summary>
+        public float KickCooldown;
+        /// <summary>Tras patear (o ser golpeada) un instante en que la pelota no la golpea: no se pega a sí misma.</summary>
+        public float HitImmunity;
+        /// <summary>true en el instante del golpe de pie: la mesa aplica el impulso a la pelota y lo apaga.</summary>
+        public bool KickReady;
+        float kickTimer = -1f;
+
+        public bool CanKick => (CurrentMode == Mode.Idle || CurrentMode == Mode.Hopping) && KickCooldown <= 0f && kickTimer < 0f;
+        public bool IsStanding => CurrentMode == Mode.Idle || CurrentMode == Mode.Hopping || CurrentMode == Mode.Falling;
+
+        /// <summary>Se lanza a patear: un saltito hacia la pelota y, a mitad del salto, sale el golpe (KickReady).</summary>
+        public void BeginKick(Vector2 ballGround)
+        {
+            Vector2 d = ballGround - Ground;
+            hopDir = d.sqrMagnitude > 1e-4f ? d.normalized : Vector2.right;
+            singleHop = true;
+            hopFrom = Ground;
+            hopTo = Ground + hopDir * 0.22f;
+            hopTarget = hopTo;
+            BeginHopState();
+            kickTimer = 0.17f;
+            KickCooldown = Random.Range(1.3f, 2.8f);
+            HitImmunity = 0.6f;
+        }
+
         // ------------------------------------------------------------------ Simulación
 
         public void Tick(float dt)
         {
             dt = Mathf.Clamp(dt, 0f, 0.05f);
             time += dt;
+            KickCooldown = Mathf.Max(0f, KickCooldown - dt);
+            HitImmunity = Mathf.Max(0f, HitImmunity - dt);
+            if (kickTimer >= 0f)
+            {
+                kickTimer -= dt;
+                if (kickTimer < 0f) KickReady = true;
+            }
 
             switch (CurrentMode)
             {
@@ -509,7 +602,7 @@ namespace CardboardPets.Table
                 case Mode.StandUp: TickStandUp(dt); break;
             }
 
-            if (CurrentMode == Mode.Idle || CurrentMode == Mode.Hopping) ClampToMat();
+            if (CurrentMode == Mode.Idle || CurrentMode == Mode.Hopping) ClampToMat(dt);
             ApplyPose(dt);
         }
 
@@ -643,12 +736,14 @@ namespace CardboardPets.Table
             }
         }
 
-        void ClampToMat()
+        /// <summary>Si quedó fuera del tapete (en el borde de madera) vuelve hacia adentro con suavidad, sin saltos.</summary>
+        void ClampToMat(float dt)
         {
             Rect r = ctx.MatRect;
             float m = 0.15f;
-            Ground.x = Mathf.Clamp(Ground.x, r.xMin + m, Mathf.Max(r.xMin + m, r.xMax - m));
-            Ground.y = Mathf.Clamp(Ground.y, r.yMin + m, Mathf.Max(r.yMin + m, r.yMax - m));
+            var inside = new Vector2(Mathf.Clamp(Ground.x, r.xMin + m, Mathf.Max(r.xMin + m, r.xMax - m)),
+                                     Mathf.Clamp(Ground.y, r.yMin + m, Mathf.Max(r.yMin + m, r.yMax - m)));
+            Ground = (Ground - inside).sqrMagnitude < 0.0004f || dt <= 0f ? inside : Vector2.MoveTowards(Ground, inside, 4f * dt);
         }
 
         void ApplyPose(float dt)

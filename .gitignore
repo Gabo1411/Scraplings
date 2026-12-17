@@ -35,3 +35,7 @@ Thumbs.db
 # Crash logs
 sysinfo.txt
 crashlytics-build.properties
+
+# Recuperacion de escenas de Unity
+/Assets/_Recovery/
+/Assets/_Recovery.meta

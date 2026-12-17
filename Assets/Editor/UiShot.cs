@@ -24,7 +24,7 @@ namespace CardboardPets.EditorTools
             {
                 scenes = new[]
                 {
-                    "Assets/Scenes/P1_Recorte.unity", "Assets/Scenes/P2_Extrusion.unity", "Assets/Scenes/P3_Personalizar.unity",
+                    "Assets/Scenes/P0_Menu.unity", "Assets/Scenes/P1_Recorte.unity", "Assets/Scenes/P2_Extrusion.unity", "Assets/Scenes/P3_Personalizar.unity",
                     "Assets/Scenes/P3_Accesorios.unity", "Assets/Scenes/P4_Mesa.unity",
                 },
                 locationPathName = Path.Combine(outDir, "Scraplings.exe"),

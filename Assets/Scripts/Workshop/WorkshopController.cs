@@ -198,6 +198,7 @@ namespace CardboardPets.Workshop
 
         void Update()
         {
+            HandleUndoKeys();
             switch (state)
             {
                 case State.Draw: UpdateDraw(); break;
@@ -230,6 +231,66 @@ namespace CardboardPets.Workshop
             pieceObj.transform.position = new Vector3(PieceOffset.x * e, PieceOffset.y * e, -0.1f - 0.3f * e);
         }
 
+        // ------------------------------------------------------------------ Deshacer / rehacer
+
+        List<Vector2> undoneStroke;                // la figura que se acaba de deshacer (para rehacerla)
+
+        /// <summary>Se puede deshacer mientras se dibuja o se recorta (con el recorte terminado se usa "Empezar de nuevo").</summary>
+        bool CanUndo => drawing || (state == State.Cut && !cutting);
+        bool CanRedo => state == State.Draw && !drawing && undoneStroke != null;
+
+        /// <summary>Ctrl+Z deshace; Ctrl+Y o Ctrl+Shift+Z rehace.</summary>
+        void HandleUndoKeys()
+        {
+            bool ctrl = Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl) ||
+                        Input.GetKey(KeyCode.LeftCommand) || Input.GetKey(KeyCode.RightCommand);
+            if (!ctrl || UiKit.ModalOpen) return;
+            bool shift = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
+            if (Input.GetKeyDown(KeyCode.Z)) { if (shift) RedoStep(); else UndoStep(); }
+            else if (Input.GetKeyDown(KeyCode.Y)) RedoStep();
+        }
+
+        /// <summary>
+        /// Paso atrás: si se está trazando, se cancela el trazo; si ya se cortó algo, el cúter vuelve al inicio de la línea;
+        /// si no, se quita la figura y se vuelve a dibujar (queda guardada para rehacer).
+        /// </summary>
+        public void UndoStep()
+        {
+            if (!CanUndo) return;
+            if (drawing)
+            {
+                drawing = false;
+                stroke.Clear();
+                RefreshStrokeLine(false);
+                return;
+            }
+            if (trail.Count > 1)
+            {
+                BeginCut();
+                message = "Corte deshecho";
+                return;
+            }
+            undoneStroke = new List<Vector2>(stroke);
+            stroke.Clear();
+            ClearTrail();
+            trailLine.positionCount = 0;
+            contour = null;
+            follower = null;
+            cutDistance = 0f;
+            RefreshStrokeLine(false);
+            state = State.Draw;
+        }
+
+        /// <summary>Vuelve a poner la figura que se deshizo, lista para recortar.</summary>
+        public void RedoStep()
+        {
+            if (!CanRedo) return;
+            stroke.Clear();
+            stroke.AddRange(undoneStroke);
+            undoneStroke = null;
+            BeginCut();
+        }
+
         // ------------------------------------------------------------------ Dibujo
 
         void UpdateDraw()
@@ -239,6 +300,7 @@ namespace CardboardPets.Workshop
             if (Input.GetMouseButtonDown(0) && !PointerOverPanel())
             {
                 drawing = true;
+                undoneStroke = null;                    // un trazo nuevo reemplaza lo que se podía rehacer
                 stroke.Clear();
                 stroke.Add(m);
                 message = "";
@@ -277,6 +339,7 @@ namespace CardboardPets.Workshop
             var pts = new List<Vector2>(clean.Count);
             foreach (var p in clean) pts.Add((p - b.center) * scale + presetOffset);
 
+            undoneStroke = null;
             stroke.Clear();
             stroke.AddRange(PolygonUtils.Resample(pts, strokeSpacing));
             drawing = false;
@@ -501,6 +564,7 @@ namespace CardboardPets.Workshop
         void Discard()
         {
             DestroyPiece();
+            undoneStroke = null;
             stroke.Clear();
             ClearTrail();
             contour = null;
@@ -596,6 +660,8 @@ namespace CardboardPets.Workshop
                 if (step >= 0) GoStep(step);
             }
             UiKit.ScaleButtons(gs.x);
+            int undoRedo = UiKit.UndoRedoButtons(gs.x, CanUndo, CanRedo);
+            if (undoRedo == 0) UndoStep(); else if (undoRedo == 1) RedoStep();
             UiKit.EndUi();
         }
 
@@ -631,6 +697,7 @@ namespace CardboardPets.Workshop
                 case UiKit.StepExtrude: if (state == State.Done) SceneManager.LoadScene(SceneNames.Extrusion); break;
                 case UiKit.StepPaint: if (state == State.Done) SceneManager.LoadScene(SceneNames.Personalizar); break;
                 case UiKit.StepTable: SceneManager.LoadScene(SceneNames.Mesa); break;
+                case UiKit.StepMenu: SceneManager.LoadScene(SceneNames.Menu); break;
             }
         }
 

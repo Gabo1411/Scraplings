@@ -65,6 +65,12 @@ namespace CardboardPets.Core
             return data;
         }
 
+        /// <summary>Agrega una criatura ya armada (por ejemplo, la que llega de un código para compartir).</summary>
+        public static void AddExisting(CreatureData data)
+        {
+            if (data != null && !items.Contains(data)) items.Add(data);
+        }
+
         /// <summary>Quita una criatura (por ejemplo, al tirarla a la basura) y libera su textura.</summary>
         public static void Remove(CreatureData data)
         {
