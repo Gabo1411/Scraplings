@@ -4,7 +4,7 @@ using UnityEngine;
 
 namespace CardboardPets.Core
 {
-    public enum UiIcon { Undo, Redo, Brush, Eraser, Picker, Fill, Move, Rotate, Scale, Copy, Trash, Pencil, Plus }
+    public enum UiIcon { Undo, Redo, Brush, Eraser, Picker, Fill, Move, Rotate, Scale, Copy, Trash, Pencil, Plus, Share, Import, Folder, Paste }
 
     /// <summary>
     /// Piezas de interfaz comunes a todas las escenas (IMGUI): escala ajustable, avisos breves, barra de pistas,
@@ -352,6 +352,24 @@ namespace CardboardPets.Core
                                 Mathf.Min(Cap(p, new Vector2(0.16f, 0.82f), new Vector2(0.84f, 0.82f), 0.045f), Cap(p, new Vector2(0.40f, 0.90f), new Vector2(0.60f, 0.90f), 0.04f)));
                 case UiIcon.Pencil:
                     return p => Mathf.Min(Cap(p, new Vector2(0.78f, 0.78f), new Vector2(0.38f, 0.38f), 0.095f), Poly(p, new Vector2(0.28f, 0.28f), new Vector2(0.45f, 0.27f), new Vector2(0.27f, 0.45f)));
+                case UiIcon.Share:
+                    {
+                        // Tres puntos unidos: el icono de compartir de siempre.
+                        Vector2 a = new Vector2(0.24f, 0.5f), b = new Vector2(0.76f, 0.80f), c = new Vector2(0.76f, 0.20f);
+                        return p => Mathf.Min(Mathf.Min(Disc(p, a, 0.13f), Disc(p, b, 0.13f)), Mathf.Min(Disc(p, c, 0.13f),
+                                    Mathf.Min(Cap(p, a, b, 0.04f), Cap(p, a, c, 0.04f))));
+                    }
+                case UiIcon.Import:
+                    return p => Mathf.Min(Mathf.Min(Cap(p, new Vector2(0.14f, 0.12f), new Vector2(0.86f, 0.12f), 0.05f),
+                                          Mathf.Min(Cap(p, new Vector2(0.14f, 0.12f), new Vector2(0.14f, 0.34f), 0.05f), Cap(p, new Vector2(0.86f, 0.12f), new Vector2(0.86f, 0.34f), 0.05f))),
+                                Mathf.Min(Cap(p, new Vector2(0.5f, 0.90f), new Vector2(0.5f, 0.42f), 0.055f), Poly(p, new Vector2(0.5f, 0.28f), new Vector2(0.28f, 0.52f), new Vector2(0.72f, 0.52f))));
+                case UiIcon.Folder:
+                    return p => Mathf.Min(Poly(p, new Vector2(0.08f, 0.16f), new Vector2(0.92f, 0.16f), new Vector2(0.92f, 0.70f), new Vector2(0.08f, 0.70f)),
+                                          Poly(p, new Vector2(0.08f, 0.66f), new Vector2(0.08f, 0.84f), new Vector2(0.40f, 0.84f), new Vector2(0.50f, 0.70f)));
+                case UiIcon.Paste:
+                    return p => Mathf.Min(Outline(Poly(p, new Vector2(0.20f, 0.08f), new Vector2(0.80f, 0.08f), new Vector2(0.80f, 0.80f), new Vector2(0.20f, 0.80f)), 0.08f),
+                                Mathf.Min(Poly(p, new Vector2(0.34f, 0.72f), new Vector2(0.66f, 0.72f), new Vector2(0.66f, 0.94f), new Vector2(0.34f, 0.94f)),
+                                          Mathf.Min(Cap(p, new Vector2(0.34f, 0.50f), new Vector2(0.66f, 0.50f), 0.035f), Cap(p, new Vector2(0.34f, 0.32f), new Vector2(0.58f, 0.32f), 0.035f))));
                 case UiIcon.Plus:
                     return p => Mathf.Min(Cap(p, new Vector2(0.16f, 0.5f), new Vector2(0.84f, 0.5f), 0.06f), Cap(p, new Vector2(0.5f, 0.16f), new Vector2(0.5f, 0.84f), 0.06f));
             }

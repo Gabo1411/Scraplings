@@ -177,6 +177,12 @@ namespace CardboardPets.Core
                 ed.GetType().GetMethod("AddFromLibrary").Invoke(ed, new object[] { AccessoryStore.Library[i % AccessoryStore.Library.Count] });
         }
 
+        /// <summary>Guarda las criaturas de la mesa como archivos .scrapling (para las capturas de la lista de archivos).</summary>
+        public static void SaveFiles(int n)
+        {
+            for (int i = 0; i < n && i < CreatureStore.Count; i++) CreatureCode.SaveToFile(CreatureStore.All[i]);
+        }
+
         /// <summary>Elige la primera criatura de la mesa (abre su ficha).</summary>
         public static void SelectCreature()
         {

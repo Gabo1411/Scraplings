@@ -240,6 +240,7 @@ namespace CardboardPets.Table
 
         void OnDestroy()
         {
+            ClearFileEntries();
             // Lo que estaba cayendo al cesto ya está descartado: no debe volver en la próxima partida.
             foreach (var a in actors)
                 if (a != null && a.CurrentMode == CreatureActor.Mode.Trashed) CreatureStore.Remove(a.Data);
@@ -457,6 +458,7 @@ namespace CardboardPets.Table
 
         // ---- ficha de la criatura (clic corto): nombre, editar y borrar
         CreatureActor selected;
+        bool shareMenu;                                  // menú de compartir abierto en la ficha
         string nameAtSelect;
         float pressTime;
         Vector2 pressMouse;
@@ -466,6 +468,7 @@ namespace CardboardPets.Table
             if (selected == a) return;
             Deselect();
             selected = a;
+            shareMenu = false;
             nameAtSelect = a.Data.Name;
         }
 
@@ -474,6 +477,7 @@ namespace CardboardPets.Table
             if (selected == null) return;
             var a = selected;
             selected = null;
+            shareMenu = false;
             if (a.Data != null && string.IsNullOrWhiteSpace(a.Data.Name)) a.Data.Name = CreatureStore.DefaultName;
             if (a.Data != null && a.Data.Name != nameAtSelect) SaveNow();
         }
@@ -494,6 +498,127 @@ namespace CardboardPets.Table
             }
         }
 
+        // ---- archivos .scrapling
+
+        bool filesOpen;
+        GUIStyle filesLabel, filesEmpty;
+        Vector2 filesScroll;
+
+        class FileEntry { public System.IO.FileInfo Info; public string Name; public Texture2D Thumb; }
+        readonly List<FileEntry> files = new List<FileEntry>();
+
+        void SaveFile(CreatureActor a)
+        {
+            string path = CreatureCode.SaveToFile(a.Data);
+            if (path == null) { UiKit.Toast("No se pudo guardar el archivo", 3f); return; }
+            UiKit.Toast($"«{a.Data.Name}» guardada como {System.IO.Path.GetFileName(path)}", 3.5f);
+        }
+
+        void OpenFiles()
+        {
+            RefreshFiles();
+            filesScroll = Vector2.zero;
+            filesOpen = true;
+        }
+
+        /// <summary>Vuelve a leer la carpeta (nombre y vista previa de cada archivo).</summary>
+        void RefreshFiles()
+        {
+            ClearFileEntries();
+            foreach (var f in CreatureCode.ListFiles())
+            {
+                var e = new FileEntry { Info = f, Name = System.IO.Path.GetFileNameWithoutExtension(f.Name) };
+                if (CreatureCode.TryPeekFile(f.FullName, out string creatureName, out byte[] jpg))
+                {
+                    e.Name = creatureName;
+                    if (jpg != null)
+                    {
+                        var t = new Texture2D(2, 2, TextureFormat.RGBA32, false) { filterMode = FilterMode.Bilinear };
+                        if (t.LoadImage(jpg)) e.Thumb = t; else Scenery.Kill(t);
+                    }
+                }
+                files.Add(e);
+            }
+        }
+
+        void ClearFileEntries()
+        {
+            foreach (var e in files) if (e.Thumb != null) Scenery.Kill(e.Thumb);
+            files.Clear();
+        }
+
+        // Al volver al juego tras copiar un archivo a la carpeta, la lista se pone al día sola.
+        void OnApplicationFocus(bool focus) { if (focus && filesOpen) RefreshFiles(); }
+
+        void OpenFolder()
+        {
+            try
+            {
+                System.IO.Directory.CreateDirectory(CreatureCode.DefaultFolder);
+                Application.OpenURL("file:///" + CreatureCode.DefaultFolder.Replace('\\', '/'));
+            }
+            catch (System.Exception e) { Debug.LogWarning("[CardboardPets] No se pudo abrir la carpeta: " + e.Message); }
+        }
+
+        void ImportFile(string path)
+        {
+            if (!CreatureCode.TryLoadFile(path, out var data, out string error)) { UiKit.Toast(error, 3.5f); return; }
+            CreatureStore.AddExisting(data);
+            SpawnActor(data);
+            SaveNow();
+            CloseFiles();
+            UiKit.Toast($"«{data.Name}» llegó a la mesa", 3f);
+        }
+
+        void CloseFiles() { filesOpen = false; ClearFileEntries(); }
+
+        /// <summary>Lista de los archivos .scrapling con vista previa: se elige uno para traer esa criatura a la mesa.</summary>
+        void DrawFilesPanel(Vector2 gs)
+        {
+            if (!filesOpen) return;
+            if (filesLabel == null)
+            {
+                filesLabel = new GUIStyle(GUI.skin.label) { richText = true, alignment = TextAnchor.MiddleLeft };
+                filesEmpty = new GUIStyle(GUI.skin.label) { richText = true, wordWrap = true, alignment = TextAnchor.MiddleCenter };
+            }
+            const float w = 460f;
+            float h = Mathf.Min(430f, gs.y - 120f);
+            var r = new Rect((gs.x - w) * 0.5f, Mathf.Max(60f, (gs.y - h) * 0.5f), w, h);
+            GUI.Box(r, "Importar una criatura");
+            UiKit.AddBlock(r);
+
+            var list = new Rect(r.x + 14f, r.y + 40f, w - 28f, h - 40f - 62f);
+            if (files.Count == 0)
+            {
+                GUI.Label(list, "Todavía no hay archivos .scrapling.\nGuarda una criatura con <b>Compartir</b> en su ficha,\no pon aquí los archivos que te manden (icono de carpeta).", filesEmpty);
+            }
+            else
+            {
+                const float rowH = 68f;
+                var content = new Rect(0f, 0f, list.width - 18f, files.Count * rowH);
+                filesScroll = GUI.BeginScrollView(list, filesScroll, content);
+                for (int i = 0; i < files.Count; i++)
+                {
+                    var f = files[i];
+                    var row = new Rect(0f, i * rowH, content.width, rowH - 6f);
+                    var thumb = new Rect(row.x + 2f, row.y + 2f, row.height - 4f, row.height - 4f);
+                    GUI.Box(thumb, GUIContent.none, UiTheme.Slot);
+                    if (f.Thumb != null) GUI.DrawTexture(new Rect(thumb.x + 2f, thumb.y + 2f, thumb.width - 4f, thumb.height - 4f), f.Thumb, ScaleMode.ScaleToFit);
+                    GUI.Label(new Rect(thumb.xMax + 10f, row.y, row.width - thumb.width - 130f, row.height),
+                              $"<b>{f.Name}</b>\n<size=11><color=#d8c7a8>{Mathf.Max(1, (int)(f.Info.Length / 1024))} KB · {f.Info.LastWriteTime:dd/MM HH:mm}</color></size>", filesLabel);
+                    if (GUI.Button(new Rect(row.xMax - 100f, row.y + (row.height - 36f) * 0.5f, 96f, 36f), "Importar")) { ImportFile(f.Info.FullName); break; }
+                }
+                GUI.EndScrollView();
+            }
+
+            // Abajo: pegar un código de texto (avanzado), abrir la carpeta y cerrar.
+            float by = r.yMax - 50f;
+            if (UiKit.IconButton(new Rect(r.x + 14f, by, 40f, 38f), UiIcon.Paste, false, "<b>Pegar código</b>: trae una criatura desde un código de texto que tengas copiado")) ImportCode();
+            if (UiKit.IconButton(new Rect(r.x + 60f, by, 40f, 38f), UiIcon.Folder, false, "<b>Abrir la carpeta</b> de criaturas (para copiar o pegar archivos .scrapling)")) OpenFolder();
+            if (GUI.Button(new Rect(r.xMax - 134f, by, 120f, 38f), "Cerrar")) CloseFiles();
+            if (Event.current.type == EventType.KeyDown && Event.current.keyCode == KeyCode.Escape && !UiKit.ModalOpen) { CloseFiles(); Event.current.Use(); }
+        }
+
         /// <summary>Lee el código del portapapeles y hace aparecer la criatura en la mesa (con humo, como las nuevas).</summary>
         void ImportCode()
         {
@@ -501,6 +626,7 @@ namespace CardboardPets.Table
             CreatureStore.AddExisting(data);
             SpawnActor(data);
             SaveNow();
+            CloseFiles();
             UiKit.Toast($"«{data.Name}» llegó a la mesa", 3f);
         }
 
@@ -815,9 +941,9 @@ namespace CardboardPets.Table
             {
                 if (ball == null) SpawnBall(true); else { RemoveBall(true); UiKit.Toast("Pelota guardada"); }
             }
-            if (GUILayout.Button("Importar código")) ImportCode();
+            if (GUILayout.Button("Importar criatura")) OpenFiles();
             if (Event.current.type == EventType.Repaint && GUILayoutUtility.GetLastRect().Contains(Event.current.mousePosition))
-                UiKit.Hint("Pega aquí una criatura: usa el código que copiaste con <b>Copiar código</b> (el que está en el portapapeles)");
+                UiKit.Hint("Trae a la mesa una criatura guardada como archivo <b>.scrapling</b>");
             // Hacer una criatura nueva en el taller (parte de un cartón limpio).
             if (GUILayout.Button("+  Nueva criatura", GUILayout.Height(34))) { SaveNow(); ShapeStore.Clear(); SceneManager.LoadScene(SceneNames.Recorte); }
             if (GUILayout.Button("Agregar criatura de prueba")) AddTestCreature();
@@ -826,6 +952,7 @@ namespace CardboardPets.Table
             GUILayout.EndArea();
 
             DrawCreatureCard(gs, s);
+            DrawFilesPanel(gs);
 
             int step = UiKit.Stepper(gs.x, UiKit.StepTable);
             if (step >= 0)
@@ -853,7 +980,7 @@ namespace CardboardPets.Table
             if (sp.z <= 0f) return;
             Vector2 anchor = new Vector2(sp.x / s, (Screen.height - sp.y) / s);
 
-            const float w = 244f, h = 156f;
+            const float w = 252f, h = 112f;
             var r = new Rect(Mathf.Clamp(anchor.x - w * 0.5f, 10f, Mathf.Max(10f, gs.x - w - 10f)),
                              Mathf.Clamp(anchor.y - h - 20f, 50f, Mathf.Max(50f, gs.y - h - 70f)), w, h);
             GUI.Box(r, GUIContent.none);
@@ -863,19 +990,34 @@ namespace CardboardPets.Table
             selected.Data.Name = UiTheme.NameField(nameRect, selected.Data.Name, "Ponle un nombre…", 20, "cardName");
             if (nameRect.Contains(Event.current.mousePosition)) UiKit.Hint("Escribe para cambiar el nombre");
 
-            var edit = new Rect(r.x + 12f, r.y + 58f, (w - 30f) * 0.5f, 40f);
-            var del = new Rect(edit.xMax + 6f, edit.y, edit.width, 40f);
-            if (GUI.Button(edit, "Editar")) EditCreature(selected);
-            if (edit.Contains(Event.current.mousePosition)) UiKit.Hint("<b>Editar</b>: pintura, accesorios y nombre (o doble clic / <b>E</b>)");
-            var share = new Rect(r.x + 12f, r.y + 104f, w - 24f, 40f);
-            if (GUI.Button(share, "Copiar código")) CopyCode(selected);
-            if (share.Contains(Event.current.mousePosition))
-                UiKit.Hint("Copia un <b>código</b> con toda la criatura: pégalo en otra partida con <b>Importar código</b>");
-            if (GUI.Button(del, "Borrar"))
+            // Tres iconos: editar, compartir y borrar (la ayuda de cada uno sale en la barra de abajo).
+            float bw = (w - 24f - 12f) / 3f;
+            var edit = new Rect(r.x + 12f, r.y + 58f, bw, 40f);
+            var share = new Rect(edit.xMax + 6f, edit.y, bw, 40f);
+            var del = new Rect(share.xMax + 6f, edit.y, bw, 40f);
+            if (UiKit.IconButton(edit, UiIcon.Pencil, false, "<b>Editar</b>: pintura, accesorios y nombre (o doble clic)", "E")) EditCreature(selected);
+            if (UiKit.IconButton(share, UiIcon.Share, shareMenu, "<b>Compartir</b>: guardar como archivo o copiar el código")) shareMenu = !shareMenu;
+            if (UiKit.IconButton(del, UiIcon.Trash, false, "<b>Borrar</b>: se va al cesto y no se puede recuperar"))
             {
                 var target = selected;
+                shareMenu = false;
                 UiKit.Confirm("Borrar a «" + target.Data.Name + "»", "Se va al cesto y no se puede recuperar.", "Borrar", () => TrashCreature(target));
             }
+
+            if (shareMenu) DrawShareMenu(new Rect(share.center.x - 112f, r.yMax + 4f, 224f, 86f));
+        }
+
+        /// <summary>Menú pequeño de compartir: el archivo .scrapling (lo normal) y el código de texto (avanzado).</summary>
+        void DrawShareMenu(Rect m)
+        {
+            GUI.Box(m, GUIContent.none);
+            UiKit.AddBlock(m);
+            var file = new Rect(m.x + 10f, m.y + 10f, m.width - 20f, 30f);
+            var code = new Rect(m.x + 10f, file.yMax + 6f, m.width - 20f, 30f);
+            if (GUI.Button(file, "Guardar archivo")) { SaveFile(selected); shareMenu = false; }
+            if (file.Contains(Event.current.mousePosition)) UiKit.Hint("Guarda la criatura como archivo <b>.scrapling</b> para respaldarla o mandarla");
+            if (GUI.Button(code, "Copiar código de texto")) { CopyCode(selected); shareMenu = false; }
+            if (code.Contains(Event.current.mousePosition)) UiKit.Hint("Copia un texto largo con toda la criatura (se pega desde <b>Importar</b> → <b>Pegar código</b>)");
         }
     }
 }

@@ -1147,6 +1147,86 @@ namespace CardboardPets.EditorTools
                     catch (System.Exception) { threw = true; }
                     Check($"código inválido ({kv.Key}): se rechaza con un motivo y sin errores", !threw && !accepted && !string.IsNullOrEmpty(why), $"({why})");
                 }
+
+                // ---- Archivos .scrapling
+                string dirF = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "scrap_files_" + System.Guid.NewGuid().ToString("N"));
+                try
+                {
+                    CreatureStore.Clear();
+                    AccessoryStore.Restore(new List<AccessoryData>());
+                    var fc = CreatureStore.Add(Star(), CardboardTextures.CreateTinted(new Color(0.3f, 0.7f, 0.4f), 256, 9), 0.25f, "Mi: bicho/raro?");
+                    fc.PaintLayerSize = 32;
+                    fc.PaintLayer = new Color32[32 * 32];
+                    fc.PaintLayer[5] = new Color32(1, 2, 3, 255);
+                    string f1 = CreatureCode.SaveToFile(fc, dirF), f2 = CreatureCode.SaveToFile(fc, dirF);
+                    Check("archivo: nombre seguro (sin caracteres prohibidos) y extensión .scrapling",
+                          f1 != null && System.IO.Path.GetFileName(f1) == "Mi bichoraro.scrapling", $"({(f1 == null ? "null" : System.IO.Path.GetFileName(f1))})");
+                    Check("archivo: no pisa uno existente (agrega un número)", f2 != null && System.IO.Path.GetFileName(f2) == "Mi bichoraro (2).scrapling");
+                    Check("archivo: la lista los encuentra", CreatureCode.ListFiles(dirF).Count == 2 && CreatureCode.ListFiles(dirF + "_noexiste").Count == 0);
+                    Check("archivo: pesa menos que el mismo código en texto", new System.IO.FileInfo(f1).Length < CreatureCode.Encode(fc).Length,
+                          $"({new System.IO.FileInfo(f1).Length / 1024} KB contra {CreatureCode.Encode(fc).Length / 1024} KB)");
+                    bool okF = CreatureCode.TryLoadFile(f1, out var fl, out string errF);
+                    Check("archivo: se lee de vuelta (nombre, capa de pintura, criatura nueva)",
+                          okF && fl.Name == "Mi: bicho/raro?" && fl.PaintLayer != null && fl.PaintLayer[5].g == 2 && fl.Id != fc.Id && !fl.HasPosition, errF);
+
+                    string junk = System.IO.Path.Combine(dirF, "basura.scrapling"), empty = System.IO.Path.Combine(dirF, "vacio.scrapling"), text = System.IO.Path.Combine(dirF, "texto.scrapling");
+                    System.IO.File.WriteAllBytes(junk, new byte[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 });
+                    System.IO.File.WriteAllBytes(empty, new byte[0]);
+                    System.IO.File.WriteAllText(text, "esto es solo texto, no una criatura");
+                    foreach (var kv in new Dictionary<string, string> { ["basura"] = junk, ["vacío"] = empty, ["texto"] = text, ["no existe"] = System.IO.Path.Combine(dirF, "nada.scrapling") })
+                    {
+                        bool threwF = false, acceptedF = false; string whyF = null;
+                        try { acceptedF = CreatureCode.TryLoadFile(kv.Value, out var jf, out whyF); } catch (System.Exception) { threwF = true; }
+                        Check($"archivo inválido ({kv.Key}): se rechaza con un motivo y sin errores", !threwF && !acceptedF && !string.IsNullOrEmpty(whyF), $"({whyF})");
+                    }
+                    // Vista previa (miniatura) dentro del archivo
+                    bool peeked = CreatureCode.TryPeekFile(f1, out string peekName, out byte[] peekJpg);
+                    var thumbTex = new Texture2D(2, 2);
+                    bool thumbOk = peekJpg != null && thumbTex.LoadImage(peekJpg);
+                    Check("miniatura: el archivo trae una vista previa de 80×80 y su nombre se lee sin abrir la criatura",
+                          peeked && peekName == "Mi: bicho/raro?" && thumbOk && thumbTex.width == CreatureCode.ThumbSize && thumbTex.height == CreatureCode.ThumbSize, $"({peekJpg?.Length} bytes)");
+                    if (thumbOk)
+                    {
+                        Color mid = thumbTex.GetPixel(CreatureCode.ThumbSize / 2, CreatureCode.ThumbSize / 2), corner = thumbTex.GetPixel(1, 1);
+                        Check("miniatura: el cuerpo se ve con su color y las esquinas son el fondo oscuro", mid.g > mid.r && mid.g > mid.b && corner.r < 0.25f && corner.g < 0.25f,
+                              $"(centro {mid}, esquina {corner})");
+                    }
+                    Object.DestroyImmediate(thumbTex);
+                    Check("miniatura: no cuesta mucho (menos de 12 KB)", peekJpg != null && peekJpg.Length < 12 * 1024);
+
+                    // Con accesorios: aparecen en la vista previa (cambia respecto de la criatura sin ellos)
+                    var accT = AccessoryStore.Add(Star(), "Ojo", CardboardTextures.CreateTinted(new Color(0.9f, 0.1f, 0.1f), 64, 3), 0.08f);
+                    byte[] without = CreatureCode.BuildThumbnail(fc);
+                    fc.Accessories.Add(new PlacedAccessory { Data = accT, Position = new Vector3(0f, 0.2f, -0.2f), Scale = Vector3.one * 0.6f });
+                    byte[] withAcc = CreatureCode.BuildThumbnail(fc);
+                    var tA = new Texture2D(2, 2); var tB = new Texture2D(2, 2); tA.LoadImage(without); tB.LoadImage(withAcc);
+                    Color ca = tA.GetPixel(40, 44), cb = tB.GetPixel(40, 44);
+                    Check("miniatura: los accesorios se dibujan encima del cuerpo", cb.r > 0.5f && cb.g < 0.35f && Mathf.Abs(ca.r - cb.r) > 0.2f, $"(sin {ca}, con {cb})");
+                    Object.DestroyImmediate(tA); Object.DestroyImmediate(tB);
+                    fc.Accessories.Clear();
+
+                    // Archivos de la versión 1 (sin miniatura) se siguen leyendo
+                    string v1 = System.IO.Path.Combine(dirF, "viejo.scrapling");
+                    using (var ms = new System.IO.MemoryStream())
+                    {
+                        using (var gz = new System.IO.Compression.GZipStream(ms, System.IO.Compression.CompressionLevel.Optimal, true))
+                        using (var bw = new System.IO.BinaryWriter(gz, System.Text.Encoding.UTF8))
+                        {
+                            bw.Write((byte)1); bw.Write("Viejito"); bw.Write(0.25f);
+                            var sq = new[] { new Vector2(0, 0), new Vector2(3, 0), new Vector2(3, 3), new Vector2(0, 3) };
+                            bw.Write(sq.Length); foreach (var q in sq) { bw.Write(q.x); bw.Write(q.y); }
+                            bw.Write((byte)0); bw.Write(false); bw.Write(0); bw.Write(0);
+                        }
+                        System.IO.File.WriteAllBytes(v1, ms.ToArray());
+                    }
+                    bool v1Ok = CreatureCode.TryLoadFile(v1, out var viejo, out string v1Err);
+                    bool v1Peek = CreatureCode.TryPeekFile(v1, out string v1Name, out byte[] v1Thumb);
+                    Check("archivo viejo (sin miniatura): se importa y se lista sin vista previa", v1Ok && viejo.Name == "Viejito" && v1Peek && v1Name == "Viejito" && v1Thumb == null, v1Err);
+
+                    Check("archivo: un nombre vacío o solo de símbolos cae al nombre por defecto",
+                          CreatureCode.SafeFileName("  ") == CreatureStore.DefaultName && CreatureCode.SafeFileName("???") == CreatureStore.DefaultName && CreatureCode.SafeFileName(new string('a', 80)).Length == 40);
+                }
+                finally { try { System.IO.Directory.Delete(dirF, true); } catch { } }
                 CreatureStore.Clear();
                 AccessoryStore.Restore(new List<AccessoryData>());
             }

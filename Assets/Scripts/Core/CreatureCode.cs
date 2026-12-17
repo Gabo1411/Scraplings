@@ -16,15 +16,18 @@ namespace CardboardPets.Core
     public static class CreatureCode
     {
         public const string Prefix = "SCRAP1-";
-        const byte FormatVersion = 1;
+        const byte FormatVersion = 2;                       // 2 = trae una miniatura (vista previa) justo después de la versión
 
         // Límites al leer un código ajeno: que uno corrupto o malicioso no pueda agotar la memoria.
         const int MaxPoints = 4000, MaxTexSide = 2048, MaxAccessories = 64, MaxPlaced = 200, MaxBytes = 32 * 1024 * 1024;
 
         // ------------------------------------------------------------------ Crear el código
 
-        /// <summary>Convierte una criatura en su código.</summary>
-        public static string Encode(CreatureData c)
+        /// <summary>Convierte una criatura en su código de texto.</summary>
+        public static string Encode(CreatureData c) => Prefix + Convert.ToBase64String(EncodeBytes(c));
+
+        /// <summary>Los datos comprimidos de la criatura (lo que va dentro de un archivo .scrapling o, en Base64, del código).</summary>
+        public static byte[] EncodeBytes(CreatureData c)
         {
             if (c == null) throw new ArgumentNullException(nameof(c));
             using (var ms = new MemoryStream())
@@ -33,6 +36,9 @@ namespace CardboardPets.Core
                 using (var w = new BinaryWriter(gz, Encoding.UTF8))
                 {
                     w.Write(FormatVersion);
+                    byte[] thumb = null;
+                    try { thumb = BuildThumbnail(c); } catch (Exception e) { Debug.LogWarning("[CardboardPets] No se pudo hacer la miniatura: " + e.Message); }
+                    WriteBytes(w, thumb ?? new byte[0]);
                     w.Write(c.Name ?? "");
                     w.Write(c.Thickness);
                     WritePolygon(w, c.Polygon);
@@ -74,7 +80,7 @@ namespace CardboardPets.Core
                         WriteVec(w, p.Scale);
                     }
                 }
-                return Prefix + Convert.ToBase64String(ms.ToArray());
+                return ms.ToArray();
             }
         }
 
@@ -102,15 +108,27 @@ namespace CardboardPets.Core
                 else break;                                           // terminó el código (había más texto después)
             }
 
+            byte[] raw;
+            try { raw = Convert.FromBase64String(b64.ToString()); }
+            catch (FormatException) { error = "El código está incompleto o dañado."; return false; }
+            return TryDecodeBytes(raw, out creature, out error);
+        }
+
+        /// <summary>Igual que TryDecode, pero desde los datos comprimidos (el contenido de un archivo .scrapling).</summary>
+        public static bool TryDecodeBytes(byte[] raw, out CreatureData creature, out string error)
+        {
+            creature = null;
+            error = null;
             var created = new List<UnityEngine.Object>();            // texturas ya creadas: se liberan si algo falla
             try
             {
-                byte[] raw = Convert.FromBase64String(b64.ToString());
+                if (raw == null || raw.Length < 8) { error = "Los datos están vacíos o dañados."; return false; }
                 byte[] data = Inflate(raw);
                 using (var r = new BinaryReader(new MemoryStream(data), Encoding.UTF8))
                 {
                     byte version = r.ReadByte();
                     if (version > FormatVersion) { error = "El código es de una versión más nueva del juego."; return false; }
+                    if (version >= 2) ReadBytes(r);                   // la miniatura no hace falta para crear la criatura
 
                     var c = new CreatureData
                     {
@@ -167,10 +185,196 @@ namespace CardboardPets.Core
                 foreach (var o in created) if (o != null) Scenery.Kill(o);
                 creature = null;
                 error = e is FormatException || e is InvalidDataException || e is EndOfStreamException || e is IOException
-                    ? "El código está incompleto o dañado."
+                    ? "Los datos están incompletos o dañados."
                     : "No se pudo leer el código (" + e.GetType().Name + ").";
                 return false;
             }
+        }
+
+        // ------------------------------------------------------------------ Archivos .scrapling
+
+        public const string FileExtension = ".scrapling";
+
+        /// <summary>Carpeta donde se guardan los archivos .scrapling (dentro de los datos del juego).</summary>
+        public static string DefaultFolder => Path.Combine(Application.persistentDataPath, "criaturas");
+
+        /// <summary>Nombre de archivo seguro a partir del nombre de la criatura (sin caracteres que Windows no admite).</summary>
+        public static string SafeFileName(string name)
+        {
+            var sb = new StringBuilder();
+            var bad = Path.GetInvalidFileNameChars();
+            foreach (char ch in (name ?? "").Trim())
+                if (Array.IndexOf(bad, ch) < 0 && !char.IsControl(ch)) sb.Append(ch);
+            string s = sb.ToString().Trim().TrimEnd('.');
+            if (s.Length > 40) s = s.Substring(0, 40).TrimEnd();
+            return s.Length == 0 ? CreatureStore.DefaultName : s;
+        }
+
+        /// <summary>Guarda la criatura como archivo .scrapling (sin pisar uno existente: agrega " (2)", " (3)"...). Devuelve la ruta o null si falla.</summary>
+        public static string SaveToFile(CreatureData c, string folder = null)
+        {
+            try
+            {
+                folder = folder ?? DefaultFolder;
+                Directory.CreateDirectory(folder);
+                string baseName = SafeFileName(c.Name), path = Path.Combine(folder, baseName + FileExtension);
+                for (int n = 2; File.Exists(path); n++) path = Path.Combine(folder, $"{baseName} ({n}){FileExtension}");
+                string tmp = path + ".tmp";
+                File.WriteAllBytes(tmp, EncodeBytes(c));
+                File.Move(tmp, path);
+                return path;
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning("[CardboardPets] No se pudo guardar el archivo: " + e.Message);
+                return null;
+            }
+        }
+
+        /// <summary>Los archivos .scrapling de la carpeta, del más nuevo al más viejo (máximo 100).</summary>
+        public static List<FileInfo> ListFiles(string folder = null)
+        {
+            var list = new List<FileInfo>();
+            try
+            {
+                folder = folder ?? DefaultFolder;
+                if (!Directory.Exists(folder)) return list;
+                foreach (var f in Directory.GetFiles(folder, "*" + FileExtension)) list.Add(new FileInfo(f));
+                list.Sort((a, b) => b.LastWriteTimeUtc.CompareTo(a.LastWriteTimeUtc));
+                if (list.Count > 100) list.RemoveRange(100, list.Count - 100);
+            }
+            catch (Exception e) { Debug.LogWarning("[CardboardPets] No se pudo leer la carpeta de criaturas: " + e.Message); }
+            return list;
+        }
+
+        /// <summary>Lee un archivo .scrapling. Si es válido devuelve una criatura nueva (como TryDecode).</summary>
+        public static bool TryLoadFile(string path, out CreatureData creature, out string error)
+        {
+            creature = null;
+            try
+            {
+                var info = new FileInfo(path);
+                if (!info.Exists) { error = "El archivo ya no existe."; return false; }
+                if (info.Length > MaxBytes) { error = "El archivo es demasiado grande."; return false; }
+                return TryDecodeBytes(File.ReadAllBytes(path), out creature, out error);
+            }
+            catch (Exception e)
+            {
+                error = "No se pudo abrir el archivo (" + e.GetType().Name + ").";
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Lee solo el encabezado de un archivo .scrapling (nombre y miniatura JPG, si trae) sin crear la criatura:
+        /// sirve para mostrar la lista con vista previa. Los archivos viejos no traen miniatura (thumbJpg = null).
+        /// </summary>
+        public static bool TryPeekFile(string path, out string name, out byte[] thumbJpg)
+        {
+            name = null;
+            thumbJpg = null;
+            try
+            {
+                var info = new FileInfo(path);
+                if (!info.Exists || info.Length > MaxBytes) return false;
+                byte[] data = Inflate(File.ReadAllBytes(path));
+                using (var r = new BinaryReader(new MemoryStream(data), Encoding.UTF8))
+                {
+                    byte version = r.ReadByte();
+                    if (version > FormatVersion) return false;
+                    if (version >= 2) { var t = ReadBytes(r); if (t.Length > 0) thumbJpg = t; }
+                    name = Clean(r.ReadString(), 20, CreatureStore.DefaultName);
+                    return true;
+                }
+            }
+            catch (Exception) { return false; }
+        }
+
+        // ------------------------------------------------------------------ Miniatura
+
+        public const int ThumbSize = 80;
+
+        /// <summary>
+        /// Vista previa de la criatura (JPG de 80×80 sobre fondo oscuro): el cuerpo con su pintura y los accesorios encima,
+        /// dibujados por muestreo de cada píxel (sin cámara ni escena). Los accesorios se aproximan en el plano de la cara.
+        /// </summary>
+        public static byte[] BuildThumbnail(CreatureData c)
+        {
+            if (c == null || c.Polygon == null || c.Polygon.Length < 3) return null;
+            int size = ThumbSize;
+            Rect body = PolygonUtils.Bounds(c.Polygon);
+            float bodyUv = 1f / Mathf.Max(body.width, body.height, 1e-4f);
+
+            // Accesorios, de los más lejanos a los más cercanos a la cámara (la cara visible está del lado -Z).
+            var pieces = new List<PlacedAccessory>();
+            foreach (var p in c.Accessories) if (p.Data != null && p.Data.Polygon != null && p.Data.Polygon.Length >= 3) pieces.Add(p);
+            pieces.Sort((a, b) => b.Position.z.CompareTo(a.Position.z));
+
+            // Encuadre: el cuerpo más lo que sobresalga de los accesorios.
+            float xMin = body.xMin, xMax = body.xMax, yMin = body.yMin, yMax = body.yMax;
+            foreach (var p in pieces)
+                foreach (var v in p.Data.Polygon)
+                {
+                    Vector3 w = p.Position + p.Rotation * Vector3.Scale(new Vector3(v.x, v.y, 0f), p.Scale);
+                    xMin = Mathf.Min(xMin, w.x); xMax = Mathf.Max(xMax, w.x); yMin = Mathf.Min(yMin, w.y); yMax = Mathf.Max(yMax, w.y);
+                }
+            float span = Mathf.Max(xMax - xMin, yMax - yMin, 1e-3f) * 1.12f;
+            Vector2 center = new Vector2((xMin + xMax) * 0.5f, (yMin + yMax) * 0.5f);
+            float pixel = span / size;
+
+            Color bg = new Color(0.13f, 0.10f, 0.08f);
+            Color kraft = new Color(0.78f, 0.60f, 0.39f), rimColor = new Color(0.20f, 0.12f, 0.07f);
+            var px = new Color32[size * size];
+            for (int y = 0; y < size; y++)
+                for (int x = 0; x < size; x++)
+                {
+                    Vector2 q = center + new Vector2((x + 0.5f) / size - 0.5f, (y + 0.5f) / size - 0.5f) * span;
+                    Color col = bg;
+
+                    if (Sample(c.Polygon, q, out float edge))
+                        col = Shade(c.Face, kraft, rimColor, (q.x - body.xMin) * bodyUv, (q.y - body.yMin) * bodyUv, edge, pixel);
+
+                    foreach (var p in pieces)
+                    {
+                        Vector3 local = Quaternion.Inverse(p.Rotation) * new Vector3(q.x - p.Position.x, q.y - p.Position.y, 0f);
+                        local = new Vector3(local.x / Mathf.Max(Mathf.Abs(p.Scale.x), 1e-4f), local.y / Mathf.Max(Mathf.Abs(p.Scale.y), 1e-4f), 0f);
+                        var poly = p.Data.Polygon;
+                        if (!Sample(poly, new Vector2(local.x, local.y), out float aEdge)) continue;
+                        Rect ab = PolygonUtils.Bounds(poly);
+                        float auv = 1f / Mathf.Max(ab.width, ab.height, 1e-4f);
+                        col = Shade(p.Data.Face, kraft, rimColor, (local.x - ab.xMin) * auv, (local.y - ab.yMin) * auv, aEdge * Mathf.Max(Mathf.Abs(p.Scale.x), 1e-4f), pixel);
+                    }
+                    px[y * size + x] = col;
+                }
+            var tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
+            tex.SetPixels32(px);
+            tex.Apply(false);
+            byte[] jpg = tex.EncodeToJPG(85);
+            Scenery.Kill(tex);
+            return jpg;
+        }
+
+        /// <summary>¿El punto está dentro del polígono? Además devuelve la distancia a su borde.</summary>
+        static bool Sample(Vector2[] poly, Vector2 q, out float edgeDistance)
+        {
+            bool inside = false;
+            float best = float.MaxValue;
+            for (int i = 0, n = poly.Length, j = n - 1; i < n; j = i++)
+            {
+                Vector2 a = poly[i], b = poly[j];
+                if ((a.y > q.y) != (b.y > q.y) && q.x < (b.x - a.x) * (q.y - a.y) / (b.y - a.y) + a.x) inside = !inside;
+                best = Mathf.Min(best, PolygonUtils.DistanceToSegment(q, a, b));
+            }
+            edgeDistance = best;
+            return inside;
+        }
+
+        static Color Shade(Texture2D face, Color kraft, Color rim, float u, float v, float edgeDistance, float pixel)
+        {
+            Color col = face != null ? face.GetPixelBilinear(u, v) : kraft;
+            col.a = 1f;
+            float k = Mathf.Clamp01(edgeDistance / (pixel * 1.6f));          // borde oscuro de un par de píxeles, como el cartón de canto
+            return Color.Lerp(rim, col, k);
         }
 
         /// <summary>Un accesorio que ya existe aquí con ese identificador (en la bandeja o en alguna criatura).</summary>
