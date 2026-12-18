@@ -148,6 +148,17 @@ namespace CardboardPets.Core
             return new Material(shader) { mainTexture = tex, color = Color.white };
         }
 
+        /// <summary>
+        /// Material de la cara mientras se pinta: sin luces, así cada color se ve exactamente como se eligió. Con luz, el
+        /// ambiente y el sol cálidos de la escena tiñen los grises de beige (parecía que el gris "borraba" la pintura).
+        /// </summary>
+        public static Material FlatPaintedMaterial(Texture tex)
+        {
+            var shader = Resources.Load<Shader>("Shaders/FlatPainted");       // opaco y sin iluminación (va en Resources: se incluye en la compilación)
+            if (shader == null) return PaintedMaterial(tex);
+            return new Material(shader) { mainTexture = tex };
+        }
+
         public static Material UnlitMaterial(Color color)
         {
             return new Material(Shader.Find("Sprites/Default")) { color = color };

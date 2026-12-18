@@ -1127,6 +1127,40 @@ namespace CardboardPets.EditorTools
                 CreatureStore.Clear();
             }
 
+            // ---- Pintar gris sobre colores (también al repintar un accesorio guardado, cuya capa se reconstruye de la cara)
+            {
+                const int N = 512;
+                var gBase = CardboardTextures.CreateFace(N, 11);
+                var gBasePx = gBase.GetPixels32();
+                Object.DestroyImmediate(gBase);
+                var gray = new Color(0.6f, 0.6f, 0.6f);
+                var red = new Color(0.88f, 0.18f, 0.16f);
+
+                var cv1 = new PaintCanvas(N, gBasePx);
+                cv1.BeginStroke(); cv1.StampSegment(new Vector2(100, 200), new Vector2(400, 200), 40f, red, 1f, 0.7f, false); cv1.EndStroke();
+                cv1.Apply(true);
+                var rebuilt = PaintCanvas.ExtractLayer(cv1.Texture.GetPixels32(), gBasePx);
+                foreach (var mode in new[] { "directo", "reconstruida" })
+                {
+                    var cv = mode == "directo" ? cv1 : new PaintCanvas(N, gBasePx, rebuilt);
+                    cv.BeginStroke(); cv.StampSegment(new Vector2(250, 120), new Vector2(250, 280), 15f, gray, 1f, 0.7f, false); cv.EndStroke();
+                    var trail = new System.Text.StringBuilder();
+                    bool halo = false; bool redKept = true;
+                    for (int x = 200; x <= 300; x += 4)
+                    {
+                        var px = cv.PixelAt(x, 200);
+                        trail.Append($" {x}:({px.r},{px.g},{px.b},{px.a})");
+                        // en el borde del trazo gris la mezcla debe ir de rojo a gris, nunca a transparente ni a blanco
+                        if (px.a < 250 || (px.r > 215 && px.g > 100)) halo = true;
+                    }
+                    var far = cv.PixelAt(150, 200);
+                    redKept = far.r > 200 && far.g < 80 && far.a > 250;
+                    var mid = cv.PixelAt(250, 200);
+                    Check($"gris sobre rojo ({mode}): el centro del trazo es gris, sin borrar el rojo de alrededor ni dejar halo",
+                          mid.r > 140 && mid.r < 165 && Mathf.Abs(mid.r - mid.g) < 4 && mid.a == 255 && redKept && !halo, $"(centro {mid}, lejos {far}, recorrido:{trail})");
+                }
+            }
+
             // ---- Código para compartir criaturas
             {
                 CreatureStore.Clear();

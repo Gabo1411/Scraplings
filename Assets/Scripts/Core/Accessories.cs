@@ -15,6 +15,7 @@ namespace CardboardPets.Core
         public Texture2D Face;               // pintura del frente (null = cartón liso)
         public Texture2D Thumb;              // miniatura para la bandeja
         public Material FaceMaterial;        // material con la pintura (se crea al usarlo)
+        public Material FlatMaterial;        // el mismo, sin luces (mientras se pinta; ver AccessoryView.Flat)
         public int Revision;                 // cuántas veces se repintó (nombra el archivo del guardado)
     }
 
@@ -86,6 +87,7 @@ namespace CardboardPets.Core
             d.Name = string.IsNullOrWhiteSpace(name) ? DefaultName : name.Trim();
             if (d.Face != null && d.Face != newFace) Scenery.Kill(d.Face);
             if (d.FaceMaterial != null) { Scenery.Kill(d.FaceMaterial); d.FaceMaterial = null; }
+            if (d.FlatMaterial != null) { Scenery.Kill(d.FlatMaterial); d.FlatMaterial = null; }
             d.Face = newFace;
             d.Thickness = thickness;
             d.Revision++;
@@ -107,6 +109,7 @@ namespace CardboardPets.Core
             {
                 if (d.Face != null) { Scenery.Kill(d.Face); d.Face = null; }
                 if (d.FaceMaterial != null) { Scenery.Kill(d.FaceMaterial); d.FaceMaterial = null; }
+                if (d.FlatMaterial != null) { Scenery.Kill(d.FlatMaterial); d.FlatMaterial = null; }
             }
             return true;
         }
@@ -275,10 +278,18 @@ namespace CardboardPets.Core
             if (edge == null) edge = CardboardTextures.LitMaterial(CardboardTextures.CreateEdge());
         }
 
+        /// <summary>true en la escena de pintura: los accesorios se ven sin luces, igual que la pintura de la pieza (colores tal cual).</summary>
+        public static bool Flat;
+
         public static Material FaceFor(AccessoryData d)
         {
             EnsureMaterials();
             if (d.Face == null) return plainFace;
+            if (Flat)
+            {
+                if (d.FlatMaterial == null) d.FlatMaterial = CardboardTextures.FlatPaintedMaterial(d.Face);
+                return d.FlatMaterial;
+            }
             if (d.FaceMaterial == null) d.FaceMaterial = CardboardTextures.PaintedMaterial(d.Face);
             return d.FaceMaterial;
         }

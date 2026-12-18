@@ -34,7 +34,7 @@ namespace CardboardPets.Painting
         Camera cam;
         GameObject creature;
         Mesh mesh;
-        Material edgeMat, plainMat, paintMat;
+        Material edgeMat, plainMat, paintMat, litPaintMat;          // paintMat: sin luces (para pintar); litPaintMat: con luces (vista previa)
         Color32[] basePixels;
         PaintCanvas canvas;
         ColorWheel wheel;
@@ -64,6 +64,7 @@ namespace CardboardPets.Painting
 
         void Awake()
         {
+            AccessoryView.Flat = true;                       // aquí los accesorios se ven sin luces, igual que la pintura de la pieza
             cam = Camera.main;
             cam.orthographic = false;
             cam.fieldOfView = 30f;
@@ -192,8 +193,9 @@ namespace CardboardPets.Painting
             Color32[] existing = index == 0 && ActiveWork.PaintLayer != null && ActiveWork.PaintSize == canvasSize
                 ? ActiveWork.PaintLayer : null;
             canvas = new PaintCanvas(canvasSize, basePixels, existing);
-            if (paintMat == null) paintMat = CardboardTextures.PaintedMaterial(canvas.Texture);
+            if (paintMat == null) paintMat = CardboardTextures.FlatPaintedMaterial(canvas.Texture);
             else paintMat.mainTexture = canvas.Texture;
+            if (litPaintMat != null) litPaintMat.mainTexture = canvas.Texture;
 
             creature.GetComponent<MeshRenderer>().sharedMaterials = new[] { paintMat, edgeMat, plainMat };
             status = index == 0 ? "" : "Silueta de prueba (no se guarda para el taller).";
@@ -235,6 +237,7 @@ namespace CardboardPets.Painting
 
         void OnDestroy()
         {
+            AccessoryView.Flat = false;                      // en la mesa y en las demás escenas, con las luces de la sala
             SaveToStore();
             if (wheel != null) wheel.Destroy();
         }
@@ -701,11 +704,17 @@ namespace CardboardPets.Painting
             if (previewShadow == null) previewShadow = BlobShadow.Create("PreviewShadow");
             previewShadow.SetActive(true);
             canvas.Apply();
+
+            // La vista previa gira en el aire con luces: ahí la cara sí recibe luz, como en la mesa.
+            if (litPaintMat == null) litPaintMat = CardboardTextures.PaintedMaterial(canvas.Texture);
+            else litPaintMat.mainTexture = canvas.Texture;
+            creature.GetComponent<MeshRenderer>().sharedMaterials = new[] { litPaintMat, edgeMat, plainMat };
         }
 
         void EndPreview()
         {
             previewing = false;
+            creature.GetComponent<MeshRenderer>().sharedMaterials = new[] { paintMat, edgeMat, plainMat };      // de nuevo sin luces para seguir pintando
             creature.transform.SetPositionAndRotation(Vector3.zero, Quaternion.identity);
             if (previewShadow != null) previewShadow.SetActive(false);
         }

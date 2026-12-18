@@ -214,6 +214,41 @@ namespace CardboardPets.Core
             ct.GetMethod("Apply").Invoke(canvas, new object[] { true });
         }
 
+        /// <summary>Repintar un accesorio que alguna criatura lleva puesto (busca por nombre): deja listo el borrador para la escena de pintura.</summary>
+        public static void EditAccessoryByName(string name)
+        {
+            foreach (var c in CreatureStore.All)
+                foreach (var p in c.Accessories)
+                    if (p.Data != null && p.Data.Name == name) { AccessoryDraft.BeginEdit(p.Data); Debug.Log("[UiShot] editando accesorio " + name); return; }
+            Debug.LogWarning("[UiShot] no hay un accesorio llamado " + name);
+        }
+
+        /// <summary>Edita una criatura de la mesa (por nombre): deja listo el borrador para la escena de personalizar.</summary>
+        public static void EditCreatureByName(string name)
+        {
+            foreach (var c in CreatureStore.All)
+                if (c.Name == name) { EditSession.Begin(c); Debug.Log("[UiShot] editando criatura " + name); return; }
+            Debug.LogWarning("[UiShot] no hay una criatura llamada " + name);
+        }
+
+        /// <summary>Pinta un trazo gris sobre lo ya pintado y registra cómo quedan los píxeles a lo largo del trazo.</summary>
+        public static void PaintGrayAcross()
+        {
+            var pc = UnityEngine.Object.FindFirstObjectByType(Type.GetType("CardboardPets.Painting.PaintController"));
+            var canvas = pc.GetType().GetField("canvas", Any).GetValue(pc);
+            var ct = canvas.GetType();
+            ct.GetMethod("BeginStroke").Invoke(canvas, null);
+            ct.GetMethod("StampSegment").Invoke(canvas, new object[] { new Vector2(105f, 300f), new Vector2(105f, 800f), 28f, new Color(0.6f, 0.6f, 0.6f), 1f, 0.7f, false });
+            ct.GetMethod("EndStroke").Invoke(canvas, null);
+            ct.GetMethod("Apply").Invoke(canvas, new object[] { true });
+            for (int x = 50; x <= 170; x += 6)
+            {
+                var lay = (Color32)ct.GetMethod("PixelAt").Invoke(canvas, new object[] { x, 550 });
+                var fin = (Color32)ct.GetMethod("FinalAt").Invoke(canvas, new object[] { x, 550 });
+                Debug.Log($"[UiShot] x={x} capa=({lay.r},{lay.g},{lay.b},{lay.a}) final=({fin.r},{fin.g},{fin.b})");
+            }
+        }
+
         public static void ShowConfirm() =>
             UiKit.Confirm("Borrar a «Hornet»", "Se va al cesto y no se puede recuperar.", "Borrar", () => { });
 
