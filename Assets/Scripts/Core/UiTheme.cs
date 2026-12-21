@@ -418,6 +418,24 @@ namespace CardboardPets.Core
             // Pistas: más claras y sin cursiva, para que se lean bien sobre el fondo oscuro.
             hint = new GUIStyle(label) { fontSize = 12, fontStyle = FontStyle.Normal };
             hint.normal.textColor = new Color(0.90f, 0.83f, 0.71f);
+
+            // Un estilo propio solo define el color del estado normal; con el mouse encima (hover), apretado o con foco, IMGUI usa
+            // el color por defecto (negro) y el texto se oscurecía al pasar el mouse. Se iguala el color de todos los estados.
+            foreach (var st in new[] { label, title, heading, centered, tag, placeholder, valueText, slot, slotHot, hint, toggle, box, button })
+                Uniform(st);
+        }
+
+        /// <summary>
+        /// Hace que el texto tenga el mismo color en todos los estados (normal, con el mouse encima, apretado, con foco y
+        /// "encendido"): sin esto, los estilos propios se ven negros al pasar el mouse. Los botones con color de texto
+        /// pensado por estado no deben usarlo si quieren cambiarlo.
+        /// </summary>
+        public static GUIStyle Uniform(GUIStyle s)
+        {
+            Color c = s.normal.textColor;
+            s.hover.textColor = s.active.textColor = s.focused.textColor = c;
+            s.onNormal.textColor = s.onHover.textColor = s.onActive.textColor = s.onFocused.textColor = c;
+            return s;
         }
 
         /// <summary>Disco con borde claro y centro de color (pulgar de los sliders).</summary>

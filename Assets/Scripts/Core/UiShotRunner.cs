@@ -223,6 +223,9 @@ namespace CardboardPets.Core
             Debug.LogWarning("[UiShot] no hay un accesorio llamado " + name);
         }
 
+        /// <summary>Vacía la mesa en memoria (sin tocar el disco): sirve para ver el menú con las criaturas de muestra.</summary>
+        public static void ClearStore() { CreatureStore.Clear(); }
+
         /// <summary>Edita una criatura de la mesa (por nombre): deja listo el borrador para la escena de personalizar.</summary>
         public static void EditCreatureByName(string name)
         {

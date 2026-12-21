@@ -51,6 +51,13 @@ namespace CardboardPets.Table
         Rect panelRect;
         string status = "";
 
+        /// <summary>
+        /// Modo menú: la mesa vive de fondo del menú de inicio. No hay interfaz ni se agarra nada, la cámara se mueve sola
+        /// y no se guarda nada (lo pone MainMenuController antes de que arranque la escena).
+        /// </summary>
+        [System.NonSerialized] public bool menuMode;
+        readonly List<CreatureData> demoCreatures = new List<CreatureData>();     // criaturas de muestra si todavía no hay ninguna (no se guardan)
+
         // juguetes
         const string BallPref = "toys.ball";
         BallToy ball;
@@ -72,14 +79,20 @@ namespace CardboardPets.Table
 
             // Sala de estar con sol entrando por la ventana (configura también la luz y el ambiente).
             RoomBuilder.Build(transform, FindFirstObjectByType<Light>());
-            bin = new TrashBin();
-            bin.ExcludeFromSceneLights(cam);                       // la luz de la sala no toca al cesto (y al revés)
+            if (!menuMode)
+            {
+                bin = new TrashBin();
+                bin.ExcludeFromSceneLights(cam);                   // la luz de la sala no toca al cesto (y al revés)
+            }
 
             // Físicas: colliders de suelo, paredes y mesa (la gravedad la aplica cada criatura; ver CreatureActor.ApplyGravity).
             PhysicsWorld.Build(transform, tableSize, tableHeight, SurfaceY);
 
-            cursor = new GameCursor();
-            cursor.Hide();
+            if (!menuMode)
+            {
+                cursor = new GameCursor();
+                cursor.Hide();
+            }
 
             plainMat = CardboardTextures.LitMaterial(CardboardTextures.CreateFace(512, 11));
             edgeMat = CardboardTextures.LitMaterial(CardboardTextures.CreateEdge());
@@ -89,9 +102,44 @@ namespace CardboardPets.Table
             camTarget = sTarget = new Vector3(0f, tableHeight, 0f);
             sYaw = camYaw = 0f;
 
-            foreach (var data in CreatureStore.All) SpawnActor(data);
-            if (PlayerPrefs.GetInt(BallPref, 0) == 1) SpawnBall(false);
+            if (menuMode)
+            {
+                // De fondo del menú: tus criaturas si ya tienes (hasta 8) o unas de muestra; y la pelota, para que jueguen.
+                if (CreatureStore.Count > 0) { for (int i = 0; i < CreatureStore.Count && i < 8; i++) SpawnActor(CreatureStore.All[i]); }
+                else foreach (var d in MakeDemoCreatures()) SpawnActor(d);
+                SpawnBall(false);
+                MenuCamera(0f);
+            }
+            else
+            {
+                foreach (var data in CreatureStore.All) SpawnActor(data);
+                if (PlayerPrefs.GetInt(BallPref, 0) == 1) SpawnBall(false);
+            }
             ApplyCamera(0f);
+        }
+
+        /// <summary>Criaturas de muestra para el fondo del menú cuando todavía no se hizo ninguna (no entran en el guardado).</summary>
+        List<CreatureData> MakeDemoCreatures()
+        {
+            int[] shapes = { 1, 3, 5, 8, 2 };                          // estrella, gato, círculo, corazón, gota
+            for (int i = 0; i < shapes.Length; i++)
+            {
+                if (!PolygonUtils.TryClean(SampleShapes.Get(shapes[i]), 0.0005f, 1e-4f, out var clean, out _)) continue;
+                var poly = PolygonUtils.NormalizeToBase(clean, CreatureStore.StandardSize);
+                var face = CardboardTextures.CreateTinted(Color.HSVToRGB((0.04f + i * 0.19f) % 1f, 0.55f, 0.95f), 256, 5 + i);
+                demoCreatures.Add(new CreatureData { Name = CreatureStore.DefaultName, Polygon = poly.ToArray(), Face = face, Thickness = Viewer.ExtrusionViewer.DefaultThickness });
+            }
+            return demoCreatures;
+        }
+
+        /// <summary>La cámara del menú: un vaivén lento alrededor de la mesa, como una toma de presentación.</summary>
+        void MenuCamera(float dt)
+        {
+            float t = Time.time;
+            camYaw = Mathf.Sin(t * 0.13f) * 24f;
+            camPitch = 33f + 4f * Mathf.Sin(t * 0.09f + 1f);
+            camDist = 15f + 1.2f * Mathf.Sin(t * 0.07f);
+            camTarget = new Vector3(0.6f * Mathf.Sin(t * 0.05f), tableHeight + 0.4f, -0.8f);
         }
 
         void BuildTable()
@@ -210,6 +258,7 @@ namespace CardboardPets.Table
         /// <summary>Quita de la mesa (y del guardado) las criaturas que ya cayeron al tacho.</summary>
         void RemoveTrashed()
         {
+            if (menuMode) return;
             bool removed = false;
             for (int i = actors.Count - 1; i >= 0; i--)
             {
@@ -240,6 +289,12 @@ namespace CardboardPets.Table
 
         void OnDestroy()
         {
+            if (menuMode)
+            {
+                // De fondo del menú no se guarda nada ni se toca la partida; solo se libera lo de muestra.
+                foreach (var d in demoCreatures) if (d.Face != null) Scenery.Kill(d.Face);
+                return;
+            }
             ClearFileEntries();
             // Lo que estaba cayendo al cesto ya está descartado: no debe volver en la próxima partida.
             foreach (var a in actors)
@@ -343,10 +398,13 @@ namespace CardboardPets.Table
         void Update()
         {
             float dt = Time.deltaTime;
-            bool overUi = PointerOverPanel();
-
-            HandleCamera(dt, overUi);
-            HandleGrab(overUi);
+            if (menuMode) MenuCamera(dt);
+            else
+            {
+                bool overUi = PointerOverPanel();
+                HandleCamera(dt, overUi);
+                HandleGrab(overUi);
+            }
 
             foreach (var a in actors) if (a != null) a.Tick(dt);
             Separate(dt);
@@ -357,6 +415,7 @@ namespace CardboardPets.Table
             RemoveTrashed();
             ApplyCamera(dt);
 
+            if (menuMode) return;
             saveTimer += dt;
             if (saveTimer > 30f) SaveNow();                        // guardado automático cada tanto
         }
@@ -380,6 +439,7 @@ namespace CardboardPets.Table
         /// <summary>El cesto: tapa sincronizada con la tirada de la criatura que se está descartando.</summary>
         void TickBin(float dt)
         {
+            if (bin == null) return;
             float progress = -1f;
             foreach (var a in actors)
                 if (a != null && a.CurrentMode == CreatureActor.Mode.Trashed) { progress = Mathf.Max(progress, a.TrashProgress); }
@@ -801,7 +861,7 @@ namespace CardboardPets.Table
             if (ball != null) return;
             Vector3 at = RandomBallSpot();
             ball = BallToy.Create(transform, at);
-            PlayerPrefs.SetInt(BallPref, 1);
+            if (!menuMode) PlayerPrefs.SetInt(BallPref, 1);
             if (announce) { SmokePuff.Spawn(at, 0.8f); UiKit.Toast("Hay una pelota en la mesa"); }
         }
 
@@ -812,7 +872,7 @@ namespace CardboardPets.Table
             if (heldBall == ball) heldBall = null;
             Destroy(ball.gameObject);
             ball = null;
-            PlayerPrefs.SetInt(BallPref, 0);
+            if (!menuMode) PlayerPrefs.SetInt(BallPref, 0);
         }
 
         /// <summary>Cayó al suelo y quedó quieta: vuelve a la mesa con un puf.</summary>
@@ -876,6 +936,7 @@ namespace CardboardPets.Table
 
         /// <summary>Probabilidad por segundo de que una criatura quieta se anime a hacer algo con otra.</summary>
         const float BehaviorChancePerSecond = 0.1f;
+        float BehaviorChance => BehaviorChancePerSecond * (menuMode ? 2.5f : 1f);      // de fondo del menú pasan más cosas
 
         /// <summary>
         /// De vez en cuando una criatura que está quieta se lanza contra otra (la derriba como la pelota) o va a visitarla y le
@@ -888,7 +949,7 @@ namespace CardboardPets.Table
                 if (a == null) continue;
 
                 if (a.ChargeImpact) { a.ChargeImpact = false; ResolveCharge(a); continue; }
-                if (!a.CanStartBehavior || Random.value >= BehaviorChancePerSecond * dt) continue;
+                if (!a.CanStartBehavior || Random.value >= BehaviorChance * dt) continue;
 
                 // Con quién: otra criatura de pie, ni muy pegada ni muy lejos.
                 var others = new List<CreatureActor>();
@@ -986,6 +1047,7 @@ namespace CardboardPets.Table
 
         void OnGUI()
         {
+            if (menuMode) return;                                   // la interfaz del menú la dibuja MainMenuController
             float s = GuiScale();
             GUI.matrix = Matrix4x4.Scale(new Vector3(s, s, 1f));
             UiKit.BeginUi();
@@ -1029,7 +1091,7 @@ namespace CardboardPets.Table
             if (step >= 0)
             {
                 SaveNow();
-                if (step == UiKit.StepDraw) ShapeStore.Clear();
+                if (step == UiKit.StepCreate) ShapeStore.Clear();               // desde la mesa, "Crear" empieza un cartón limpio
                 SceneManager.LoadScene(UiKit.SceneForStep(step));
             }
             UiKit.ScaleButtons(gs.x);

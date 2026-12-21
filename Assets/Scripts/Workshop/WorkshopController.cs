@@ -607,7 +607,7 @@ namespace CardboardPets.Workshop
             if (!string.IsNullOrEmpty(message) && Event.current.type == EventType.Layout) { UiKit.Toast(message); message = ""; }
 
             panelRect = new Rect(10, 52, 320, state == State.Draw ? 252 : 236);
-            UiTheme.BeginPanel(ref panelRect, accessoryMode ? "Accesorios · Recorta una pieza" : "Taller · Dibujo y recorte");
+            UiTheme.BeginPanel(ref panelRect, accessoryMode ? "Accesorios · Recorta una pieza" : "Crear · Dibujo y recorte");
 
             switch (state)
             {
@@ -656,7 +656,7 @@ namespace CardboardPets.Workshop
             if (accessoryMode) UiKit.ModeBanner(gs.x, "Haciendo un accesorio");
             else
             {
-                int step = UiKit.Stepper(gs.x, state == State.Draw ? UiKit.StepDraw : UiKit.StepCut);
+                int step = UiKit.Stepper(gs.x, UiKit.StepCreate);
                 if (step >= 0) GoStep(step);
             }
             UiKit.ScaleButtons(gs.x);
@@ -693,7 +693,6 @@ namespace CardboardPets.Workshop
         {
             switch (step)
             {
-                case UiKit.StepDraw: AskDiscard(); break;
                 case UiKit.StepExtrude: if (state == State.Done) SceneManager.LoadScene(SceneNames.Extrusion); break;
                 case UiKit.StepPaint: if (state == State.Done) SceneManager.LoadScene(SceneNames.Personalizar); break;
                 case UiKit.StepTable: SceneManager.LoadScene(SceneNames.Mesa); break;

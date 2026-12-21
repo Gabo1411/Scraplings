@@ -89,10 +89,12 @@ namespace CardboardPets.Core
             };
             barStyle.normal.background = UiTheme.Rounded(32, 11, new Color(dark.r, dark.g, dark.b, 0.88f), new Color(kraft.r, kraft.g, kraft.b, 0.65f), 2);
             barStyle.normal.textColor = UiTheme.Cream;
+            UiTheme.Uniform(barStyle);
 
             toastStyle = new GUIStyle(barStyle) { fontSize = 14, fontStyle = FontStyle.Bold, wordWrap = false };
             toastStyle.normal.background = UiTheme.Rounded(32, 11, new Color(dark.r, dark.g, dark.b, 0.95f), kraft, 2);
             toastStyle.padding = new RectOffset(18, 18, 7, 8);
+            UiTheme.Uniform(toastStyle);
 
             keyStyle = new GUIStyle(GUI.skin.label)
             {
@@ -100,6 +102,7 @@ namespace CardboardPets.Core
                 padding = new RectOffset(0, 4, 0, 2),
             };
             keyStyle.normal.textColor = new Color(0.20f, 0.12f, 0.07f, 0.75f);
+            UiTheme.Uniform(keyStyle);
 
             pillDone = PillStyle(new Color(0.74f, 0.55f, 0.34f), new Color(0.46f, 0.31f, 0.18f), UiTheme.Ink, new Color(0.84f, 0.65f, 0.42f));
             pillNow = PillStyle(new Color(0.95f, 0.62f, 0.22f), new Color(0.55f, 0.30f, 0.10f), UiTheme.Ink, new Color(0.95f, 0.62f, 0.22f));
@@ -123,8 +126,8 @@ namespace CardboardPets.Core
             var hv = UiTheme.Rounded(32, 13, hoverFill, border, 2);
             st.normal.background = bg; st.hover.background = hv; st.active.background = hv; st.focused.background = bg;
             st.onNormal.background = bg; st.onHover.background = hv;
-            foreach (var s in new[] { st.normal, st.hover, st.active, st.focused, st.onNormal, st.onHover }) s.textColor = text;
-            return st;
+            st.normal.textColor = text;
+            return UiTheme.Uniform(st);
         }
 
         // ------------------------------------------------------------------ Avisos
@@ -433,15 +436,15 @@ namespace CardboardPets.Core
 
         // ------------------------------------------------------------------ Indicador de pasos
 
-        public static readonly string[] StepNames = { "Dibujar", "Cortar", "Extruir", "Pintar", "Mesa" };
-        public const int StepDraw = 0, StepCut = 1, StepExtrude = 2, StepPaint = 3, StepTable = 4, StepMenu = 5;
+        public static readonly string[] StepNames = { "Crear", "Extruir", "Pintar", "Mesa" };
+        public const int StepCreate = 0, StepExtrude = 1, StepPaint = 2, StepTable = 3, StepMenu = 4;       // "Crear" = dibujar y recortar (una sola escena)
 
-        /// <summary>Escena a la que lleva cada paso (Dibujar y Cortar son la misma: el taller).</summary>
+        /// <summary>Escena a la que lleva cada paso (Crear = dibujar y recortar, en el taller).</summary>
         public static string SceneForStep(int step)
         {
             switch (step)
             {
-                case StepDraw: case StepCut: return SceneNames.Recorte;
+                case StepCreate: return SceneNames.Recorte;
                 case StepExtrude: return SceneNames.Extrusion;
                 case StepPaint: return SceneNames.Personalizar;
                 case StepMenu: return SceneNames.Menu;
@@ -450,13 +453,13 @@ namespace CardboardPets.Core
         }
 
         /// <summary>
-        /// Qué pasos se pueden elegir desde el paso actual: la mesa siempre; "Dibujar" siempre; el resto, solo si ya
+        /// Qué pasos se pueden elegir desde el paso actual: la mesa y "Crear" siempre; el resto, solo si ya
         /// hay una pieza recortada.
         /// </summary>
         public static bool StepEnabled(int step, int current)
         {
             if (step == current) return false;
-            if (step == StepTable || step == StepDraw || step == StepMenu) return true;
+            if (step == StepTable || step == StepCreate || step == StepMenu) return true;
             return ShapeStore.HasShape;
         }
 

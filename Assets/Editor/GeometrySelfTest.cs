@@ -665,15 +665,15 @@ namespace CardboardPets.EditorTools
 
                 ShapeStore.Clear();
                 var sq = new List<Vector2> { new(-1, 0), new(1, 0), new(1, 2), new(-1, 2) };
-                bool noShape = UiKit.StepEnabled(UiKit.StepTable, UiKit.StepDraw) && UiKit.StepEnabled(UiKit.StepDraw, UiKit.StepTable)
-                               && !UiKit.StepEnabled(UiKit.StepExtrude, UiKit.StepDraw) && !UiKit.StepEnabled(UiKit.StepPaint, UiKit.StepTable);
+                bool noShape = UiKit.StepEnabled(UiKit.StepTable, UiKit.StepCreate) && UiKit.StepEnabled(UiKit.StepCreate, UiKit.StepTable)
+                               && !UiKit.StepEnabled(UiKit.StepExtrude, UiKit.StepCreate) && !UiKit.StepEnabled(UiKit.StepPaint, UiKit.StepTable);
                 ShapeStore.Set(sq);
-                bool withShape = UiKit.StepEnabled(UiKit.StepExtrude, UiKit.StepCut) && UiKit.StepEnabled(UiKit.StepPaint, UiKit.StepTable)
+                bool withShape = UiKit.StepEnabled(UiKit.StepExtrude, UiKit.StepCreate) && UiKit.StepEnabled(UiKit.StepPaint, UiKit.StepTable)
                                  && !UiKit.StepEnabled(UiKit.StepPaint, UiKit.StepPaint);
                 ShapeStore.Clear();
                 Check("interfaz: los pasos sin pieza recortada no se pueden elegir, ni el paso actual", noShape && withShape, $"({noShape}, {withShape})");
                 Check("interfaz: cada paso lleva a su escena",
-                      UiKit.SceneForStep(UiKit.StepDraw) == SceneNames.Recorte && UiKit.SceneForStep(UiKit.StepCut) == SceneNames.Recorte &&
+                      UiKit.SceneForStep(UiKit.StepCreate) == SceneNames.Recorte && UiKit.StepNames.Length == 4 && UiKit.StepNames[UiKit.StepCreate] == "Crear" &&
                       UiKit.SceneForStep(UiKit.StepExtrude) == SceneNames.Extrusion && UiKit.SceneForStep(UiKit.StepPaint) == SceneNames.Personalizar &&
                       UiKit.SceneForStep(UiKit.StepTable) == SceneNames.Mesa);
 
@@ -694,6 +694,21 @@ namespace CardboardPets.EditorTools
                     if (frac < 0.04f || frac > 0.75f) { badIcons++; worstIcon += $" {ic}={frac:0.00}"; }
                 }
                 Check("interfaz: todos los iconos se dibujan (ni vacíos ni llenos)", badIcons == 0, worstIcon == "" ? "" : "(" + worstIcon + ")");
+                // El texto no debe cambiar de color (ni ponerse negro) con el mouse encima, apretado o con foco
+                var uiStyles = new Dictionary<string, GUIStyle> { ["Title"] = UiTheme.Title, ["Heading"] = UiTheme.Heading, ["Hint"] = UiTheme.Hint, ["Centered"] = UiTheme.Centered,
+                    ["Tag"] = UiTheme.Tag, ["Slot"] = UiTheme.Slot, ["Value"] = UiTheme.Value, ["Swatch"] = UiTheme.Swatch };
+                var badStates = new List<string>();
+                foreach (var kv in uiStyles)
+                {
+                    var st = kv.Value; Color n = st.normal.textColor;
+                    if (st.hover.textColor != n || st.active.textColor != n || st.focused.textColor != n || st.onNormal.textColor != n || st.onHover.textColor != n)
+                        badStates.Add(kv.Key);
+                }
+                var probe = new GUIStyle { fontSize = 12 };
+                probe.normal.textColor = new Color(0.9f, 0.8f, 0.6f);
+                UiTheme.Uniform(probe);
+                Check("interfaz: el texto conserva su color con el mouse encima, apretado o con foco (no se pone negro)",
+                      badStates.Count == 0 && probe.hover.textColor == probe.normal.textColor && probe.onActive.textColor == probe.normal.textColor, string.Join(", ", badStates));
 
                 // Recorte de zonas: el clic derecho de la bandeja no debe abrir otra cosa; el hexadecimal se interpreta
                 Check("interfaz: el color hexadecimal escrito se interpreta", ColorUtility.TryParseHtmlString("#E02E29", out var hexColor) && Mathf.Abs(hexColor.r - 0.878f) < 0.01f);
