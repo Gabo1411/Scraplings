@@ -14,7 +14,7 @@ namespace CardboardPets.Table
     {
         [Header("Mesa")]
         // No serializados: así un cambio de tamaño aquí no queda tapado por valores viejos guardados en la escena.
-        [System.NonSerialized] public Vector2 tableSize = new Vector2(16.5f, 11.2f);
+        [System.NonSerialized] public Vector2 tableSize = new Vector2(16.5f, 12.8f);                // el borde de madera del fondo es ancho: ahí va la caja del interruptor
         [System.NonSerialized] public Vector2 matSize = new Vector2(14.8f, 9.8f);
         public float tableHeight = 2f;
 
@@ -51,6 +51,21 @@ namespace CardboardPets.Table
         Rect panelRect;
         string status = "";
 
+        RoomLighting lighting;
+        bool hoverSwitch;
+        static TableController current;
+
+        /// <summary>
+        /// Se llama justo antes de que Unity recargue los scripts con el juego en marcha: guarda la partida para no perder lo
+        /// que hay en la mesa. Devuelve true si guardó algo.
+        /// </summary>
+        public static bool SaveBeforeReload()
+        {
+            if (current == null || current.menuMode) return false;
+            current.SaveNow();
+            return true;
+        }
+
         /// <summary>
         /// Modo menú: la mesa vive de fondo del menú de inicio. No hay interfaz ni se agarra nada, la cámara se mueve sola
         /// y no se guarda nada (lo pone MainMenuController antes de que arranque la escena).
@@ -78,7 +93,10 @@ namespace CardboardPets.Table
             cam.backgroundColor = new Color(0.82f, 0.74f, 0.64f);
 
             // Sala de estar con sol entrando por la ventana (configura también la luz y el ambiente).
-            RoomBuilder.Build(transform, FindFirstObjectByType<Light>());
+            var sunLight = FindFirstObjectByType<Light>();
+            RoomBuilder.Build(transform, sunLight);
+            lighting = RoomLighting.Create(transform, sunLight, cam);          // día y noche, foco de la mesa e interruptor
+            current = this;
             if (!menuMode)
             {
                 bin = new TrashBin();
@@ -289,6 +307,7 @@ namespace CardboardPets.Table
 
         void OnDestroy()
         {
+            if (current == this) current = null;
             if (menuMode)
             {
                 // De fondo del menú no se guarda nada ni se toca la partida; solo se libera lo de muestra.
@@ -410,6 +429,7 @@ namespace CardboardPets.Table
             Separate(dt);
             TickToys(dt);
             TickBehaviors(dt);
+            TickSleep(dt);
             RespawnFallen();
             TickBin(dt);
             RemoveTrashed();
@@ -755,8 +775,13 @@ namespace CardboardPets.Table
                 if (ballUnder != null) under = null;
                 if (ball != null) ball.Hovered = ballUnder != null;
 
+                // El interruptor del fondo de la mesa: solo si no hay una criatura ni la pelota debajo del cursor.
+                bool overSwitch = !overUi && under == null && ballUnder == null && lighting != null && lighting.RaySwitch(ray);
+                hoverSwitch = overSwitch;
+                if (lighting != null) lighting.SetSwitchHover(overSwitch);
+
                 foreach (var a in actors) if (a != null) a.Hovered = a == under;
-                CursorOverCreature = under != null || ballUnder != null;
+                CursorOverCreature = under != null || ballUnder != null || overSwitch;
 
                 if (Input.GetKeyDown(KeyCode.Escape)) Deselect();
                 // Un clic en el vacío cierra la ficha y suelta el foco de los campos de texto.
@@ -768,6 +793,19 @@ namespace CardboardPets.Table
                     heldBall.Grab();
                     return;
                 }
+
+                // Luz: clic en el interruptor o la tecla L.
+                bool typingNow = GUIUtility.keyboardControl != 0;
+                if (lighting != null && ((overSwitch && Input.GetMouseButtonDown(0)) || (!typingNow && Input.GetKeyDown(KeyCode.L))))
+                {
+                    lighting.Toggle();
+                    UiKit.Toast(lighting.LampOn ? "Luz encendida" : "Luz apagada", 1.4f);
+                    return;
+                }
+
+                // N: salta entre día y noche (para probar la sala a cualquier hora).
+                if (lighting != null && !typingNow && Input.GetKeyDown(KeyCode.N))
+                    UiKit.Toast(lighting.JumpDayNight() ? "Noche (hora a mano: 23:00)" : "Día (hora a mano: 13:00)", 1.8f);
 
                 // Editar: doble click sobre la criatura, o la tecla E mientras se la señala.
                 bool typing = GUIUtility.keyboardControl != 0;
@@ -845,6 +883,31 @@ namespace CardboardPets.Table
             Vector2 t = actors[0].Ground;
             ball.PlaceAt(new Vector3(t.x - 3.5f, SurfaceY + BallToy.Radius + 0.05f, t.y));
             ball.Body.linearVelocity = new Vector3(9.5f, 0f, 0f);
+        }
+
+        /// <summary>Herramienta de pruebas: pone la cámara de golpe (para las capturas): inclinación, giro, distancia y altura a la que mira.</summary>
+        public void DebugCamera(float pitch, float yaw, float dist, float targetY)
+        {
+            camPitch = pitch; camYaw = yaw; camDist = dist;
+            camTarget = new Vector3(0f, targetY, 0f);
+            sPitch = pitch; sYaw = yaw; sDist = dist; sTarget = camTarget;
+            ApplyCamera(0f);
+        }
+
+        /// <summary>Herramienta de pruebas: pone la cámara mirando a un punto cualquiera (para ver de cerca el interruptor).</summary>
+        public void DebugCameraAt(float pitch, float yaw, float dist, float tx, float ty, float tz)
+        {
+            camPitch = pitch; camYaw = yaw; camDist = dist;
+            camTarget = new Vector3(tx, ty, tz);
+            sPitch = pitch; sYaw = yaw; sDist = dist; sTarget = camTarget;
+            ApplyCamera(0f);
+        }
+
+        /// <summary>Herramienta de pruebas: ¿el interruptor está bajo este punto de la pantalla (en píxeles de la ventana)? Escribe el resultado en el registro.</summary>
+        public void DebugPick(float x, float y)
+        {
+            var ray = cam.ScreenPointToRay(new Vector3(x, y, 0f));
+            Debug.Log($"[Pick] pantalla ({x:0},{y:0}) -> interruptor: {(lighting != null && lighting.RaySwitch(ray))}");
         }
 
         /// <summary>Herramienta de pruebas: la primera criatura embiste a la segunda (para las capturas).</summary>
@@ -930,6 +993,42 @@ namespace CardboardPets.Table
                 if (onTable && a.CanKick && Vector2.Distance(a.Ground, ball.Ground) < a.HalfWidth + BallToy.Radius + 0.55f && Random.value < 1.4f * dt)
                     a.BeginKick(ball.Ground);
             }
+        }
+
+        // ------------------------------------------------------------------ Dormir
+
+        /// <summary>Probabilidad por segundo de que una criatura quieta se duerma (así no caen todas a la vez: tardan unos 4 s en promedio).</summary>
+        const float SleepChancePerSecond = 0.25f;
+
+        /// <summary>De noche con el foco de la mesa apagado las criaturas se duermen; con el foco prendido (o de día) se despiertan.</summary>
+        public bool SleepTime => lighting != null && lighting.IsDark && !lighting.LampOn;
+
+        void TickSleep(float dt)
+        {
+            bool sleepTime = SleepTime;
+            foreach (var a in actors)
+            {
+                if (a == null) continue;
+                if (sleepTime) { if (a.CanFallAsleep && Random.value < SleepChancePerSecond * dt) a.FallAsleep(); }
+                else if (a.Asleep && !a.WakePending) a.WakeUp(Random.Range(0.1f, 1.4f));        // despiertan de a una, no todas juntas
+            }
+        }
+
+        /// <summary>Herramienta de pruebas: agarra a la primera criatura dormida y la despierta de golpe (para ver el susto).</summary>
+        public void DebugStartle()
+        {
+            if (actors.Count == 0 || actors[0] == null) return;
+            var a = actors[0];
+            a.Ground = new Vector2(0f, 0f);
+            a.FallAsleep();
+            a.Grab(holdLift);
+            a.WakeUp();
+        }
+
+        /// <summary>Herramienta de pruebas: manda a dormir a todas las criaturas de golpe (para las capturas).</summary>
+        public void DebugSleepAll()
+        {
+            foreach (var a in actors) if (a != null && a.CanFallAsleep) a.FallAsleep();
         }
 
         // ------------------------------------------------------------------ Comportamientos entre criaturas
@@ -1057,12 +1156,13 @@ namespace CardboardPets.Table
             // Si la criatura de la ficha ya no está (cayó, se borró...), se cierra.
             if (selected != null && (selected.IsGone || !actors.Contains(selected) || !selected.CanBeGrabbed)) selected = null;
 
-            UiKit.Hint(heldBall != null ? "Suelta la pelota · muévela rápido y suéltala para <b>tirarla</b> · sobre el cesto se guarda"
+            UiKit.Hint(hoverSwitch && held == null && heldBall == null ? "<b>Clic</b> para encender o apagar la luz de la mesa  <b>[L]</b>"
+                     : heldBall != null ? "Suelta la pelota · muévela rápido y suéltala para <b>tirarla</b> · sobre el cesto se guarda"
                      : held != null ? "Suéltala sobre la mesa · fuera de la mesa cae al suelo · arrástrala al cesto para borrarla"
                      : selected != null ? "<b>Esc</b> cerrar la ficha · <b>E</b> editar · escribe arriba para cambiar el nombre"
                      : "<b>Clic</b> agarrar y mover · <b>Doble clic</b> o <b>E</b> editar · <b>Clic der</b> rotar la vista · <b>Clic central</b> o <b>WASD</b> desplazar · <b>Rueda</b> zoom");
 
-            panelRect = new Rect(10, 52, 250, 322);
+            panelRect = new Rect(10, 52, 250, 396 + (RoomLighting.Mode == RoomLighting.TimeMode.Manual ? 78f : 0f));
             UiTheme.BeginPanel(ref panelRect, "Sala de estar");
 
             GUILayout.Label($"Criaturas en la mesa: {actors.Count}");
@@ -1070,6 +1170,31 @@ namespace CardboardPets.Table
                                                  : "<color=#d8c7a8>Guardado automático activado</color>");
 
             GUILayout.FlexibleSpace();
+            if (lighting != null && GUILayout.Button(lighting.LampOn ? "Luz de la mesa: encendida  [L]" : "Luz de la mesa: apagada  [L]"))
+            {
+                lighting.Toggle();
+                UiKit.Toast(lighting.LampOn ? "Luz encendida" : "Luz apagada", 1.4f);
+            }
+            if (Event.current.type == EventType.Repaint && GUILayoutUtility.GetLastRect().Contains(Event.current.mousePosition))
+                UiKit.Hint("Prende o apaga el foco de la mesa (también con el interruptor del fondo de la mesa, o la tecla <b>L</b>)");
+            if (GUILayout.Button($"Hora: {RoomLighting.ModeLabel(RoomLighting.Mode)} ({RoomLighting.HourText(lighting.Hour)})"))
+            {
+                var m = lighting.NextMode();
+                UiKit.Toast("Hora del día: " + RoomLighting.ModeLabel(m), 2f);
+            }
+            if (Event.current.type == EventType.Repaint && GUILayoutUtility.GetLastRect().Contains(Event.current.mousePosition))
+                UiKit.Hint("<b>Real</b>: sigue la hora de tu reloj · <b>Rápida</b>: un día cada 4 minutos · <b>A mano</b>: tú eliges la hora · <b>[N]</b> salta entre día y noche");
+            if (RoomLighting.Mode == RoomLighting.TimeMode.Manual)
+            {
+                float hour = RoomLighting.ManualHour;
+                float newHour = UiTheme.LabeledSlider("Hora", hour, 0f, 24f, RoomLighting.HourText(hour), 48f);
+                if (!Mathf.Approximately(newHour, hour)) lighting.SetManualHour(newHour);
+                GUILayout.BeginHorizontal();
+                if (GUILayout.Button("Día")) lighting.SetManualHour(13f);
+                if (GUILayout.Button("Atardecer")) lighting.SetManualHour(19.5f);
+                if (GUILayout.Button("Noche")) lighting.SetManualHour(23f);
+                GUILayout.EndHorizontal();
+            }
             if (GUILayout.Button(ball == null ? "Sacar la pelota" : "Guardar la pelota"))
             {
                 if (ball == null) SpawnBall(true); else { RemoveBall(true); UiKit.Toast("Pelota guardada"); }

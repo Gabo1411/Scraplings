@@ -1142,6 +1142,200 @@ namespace CardboardPets.EditorTools
                 CreatureStore.Clear();
             }
 
+            // ---- Dormir: de noche con el foco apagado las criaturas caen con físicas, se quedan tendidas y sueltan Zzz
+            {
+                var sPrevMode = Physics.simulationMode;
+                Physics.simulationMode = SimulationMode.Script;
+                var sTable = new GameObject("SleepTestTable");
+                sTable.transform.position = new Vector3(0f, 1f, 0f);
+                sTable.AddComponent<BoxCollider>().size = new Vector3(14f, 2f, 10f);              // cara de arriba en y = 2 (SurfaceY del FakeTable)
+                var sCtx = new FakeTable { mat = new Rect(-5f, -3f, 10f, 6f) };
+                var sPlain = CardboardTextures.LitMaterial(null);
+                var sPoly = new List<Vector2> { new(-1f, 0f), new(1f, 0f), new(1f, 3f), new(-1f, 3f) };
+                float prevWake = CreatureActor.WakeOnGrabChance;
+                CreatureStore.Clear();
+                try
+                {
+                    var sData = CreatureStore.Add(sPoly, null, 0.25f, "Dormilona");
+                    var sGo = new GameObject("Dormilona");
+                    var sA = sGo.AddComponent<CreatureActor>();
+                    sA.Init(sData, sCtx, sPlain, sPlain, 0.5f);
+                    sA.SpawnAt(Vector2.zero, false);
+                    for (int i = 0; i < 5; i++) sA.Tick(0.02f);
+                    Check("dormir: una criatura quieta puede dormirse", sA.CanFallAsleep && !sA.Asleep);
+                    sA.FallAsleep();
+                    Check("dormir: primero bosteza (modo somnolienta), ya dormida pero todavía de pie", sA.CurrentMode == CreatureActor.Mode.Drowsy && sA.Asleep && !sA.CanFallAsleep);
+                    float st = 0f; var seen = new HashSet<CreatureActor.Mode>();
+                    while (st < 12f && !(sA.CurrentMode == CreatureActor.Mode.FloorLying))
+                    {
+                        sA.ApplyGravity(); Physics.Simulate(0.02f); sA.Tick(0.02f); st += 0.02f; seen.Add(sA.CurrentMode);
+                    }
+                    Check("dormir: se inclina y cae con físicas hasta quedar tendida sobre la mesa",
+                          sA.CurrentMode == CreatureActor.Mode.FloorLying && sA.OnTable && seen.Contains(CreatureActor.Mode.FloorFall), $"(modo={sA.CurrentMode}, sobre la mesa={sA.OnTable}, t={st:0.0})");
+                    Check("dormir: queda acostada (no de pie)", Vector3.Dot(sGo.transform.up, Vector3.up) < 0.5f, $"(inclinación {Vector3.Dot(sGo.transform.up, Vector3.up):0.00})");
+                    Check("dormir: sueltan Zzz mientras duerme", sA.ZzzActive);
+                    float stay = 0f; bool stood = false;
+                    while (stay < 4f) { sA.Tick(0.02f); stay += 0.02f; stood |= sA.ReadyToStandInPlace || sA.CurrentMode != CreatureActor.Mode.FloorLying; }
+                    Check("dormir: sigue tendida mientras no la despierten (no se para sola)", !stood && sA.CanBeGrabbed && !sA.CanStartBehavior && !sA.CanKick);
+                    Check("dormir: tendida sobre la mesa no cuenta como caída al suelo: nunca la llevan 'de vuelta al centro'", sA.OnTable && !sA.ReadyToRespawn && sA.CurrentMode == CreatureActor.Mode.FloorLying);
+                    Check("dormir: las Zzz salen de a tres (z Z Z) y no de a una", sA.ZzzCount >= 3, $"({sA.ZzzCount} en el aire)");
+
+                    // Despertar: se para en el mismo lugar y ya no suelta Zzz
+                    Vector2 where = sA.BodyGround;
+                    sA.WakeUp(0.3f);
+                    Check("despertar tendida: no hay susto (solo se asusta si la tienen agarrada)", !sA.IsStartled);
+                    Check("despertar: con retraso, queda pendiente y todavía duerme", sA.Asleep && sA.WakePending);
+                    for (int i = 0; i < 20; i++) sA.Tick(0.02f);
+                    Check("despertar: pasado el retraso despierta y suspende las Zzz", !sA.Asleep && !sA.WakePending && !sA.ZzzActive && sA.ReadyToStandInPlace);
+                    sA.StandUpInPlace();
+                    float wu = 0f; while (sA.CurrentMode != CreatureActor.Mode.Idle && wu < 3f) { sA.Tick(0.02f); wu += 0.02f; }
+                    Check("despertar: se para donde estaba y vuelve a lo suyo", sA.CurrentMode == CreatureActor.Mode.Idle && Vector2.Distance(sA.Ground, where) < 0.6f && !sA.Asleep, $"(modo={sA.CurrentMode})");
+
+                    // Agarrar a una dormida: si no se despierta, sigue dormida colgando de la mano
+                    sA.FallAsleep();
+                    st = 0f; while (st < 12f && sA.CurrentMode != CreatureActor.Mode.FloorLying) { sA.ApplyGravity(); Physics.Simulate(0.02f); sA.Tick(0.02f); st += 0.02f; }
+                    CreatureActor.WakeOnGrabChance = 0f;
+                    bool canGrab = sA.CanBeGrabbed;
+                    sA.Grab(1.4f);
+                    for (int i = 0; i < 30; i++) sA.Tick(0.02f);
+                    Check("agarrar dormida (sin despertar): se puede agarrar, sigue dormida y cuelga de la mano sin cuerpo físico",
+                          canGrab && sA.CurrentMode == CreatureActor.Mode.Held && sA.Asleep && sA.ZzzActive && sGo.GetComponentsInChildren<MeshCollider>().Length == 0 && sGo.GetComponent<Rigidbody>() == null);
+                    Check("agarrar dormida: cuelga derecha y la zona de selección vuelve a funcionar", Vector3.Dot(sGo.transform.up, Vector3.up) > 0.99f && sGo.GetComponent<BoxCollider>().enabled);
+                    sA.Drop();
+                    st = 0f; var seen2 = new HashSet<CreatureActor.Mode>();
+                    while (st < 14f && sA.CurrentMode != CreatureActor.Mode.FloorLying) { sA.ApplyGravity(); Physics.Simulate(0.02f); sA.Tick(0.02f); st += 0.02f; seen2.Add(sA.CurrentMode); }
+                    Check("soltar dormida: cae a la mesa y se vuelve a acostar a dormir", sA.CurrentMode == CreatureActor.Mode.FloorLying && sA.Asleep && seen2.Contains(CreatureActor.Mode.Falling) && seen2.Contains(CreatureActor.Mode.Drowsy), $"(modo={sA.CurrentMode})");
+
+                    // Al agarrarla puede despertarse del susto
+                    CreatureActor.WakeOnGrabChance = 1f;
+                    sA.Grab(1.4f);
+                    Check("agarrar dormida (con susto): se despierta al instante", sA.Asleep == false && sA.CurrentMode == CreatureActor.Mode.Held);
+                    Check("susto: al despertarse en la mano se asusta y aparece el '!'", sA.IsStartled && sA.ExclaimCount >= 1, $"(! en el aire: {sA.ExclaimCount})");
+                    float peak = 0f, shake = 0f, stretch = 1f; float startLift = sA.Lift;
+                    for (int i = 0; i < 20; i++) { sA.Tick(0.02f); peak = Mathf.Max(peak, sA.Lift - startLift); }
+                    Check("susto: brinca en la mano (sube y se sacude)", peak > 0.12f, $"(sube {peak:0.00})");
+                    for (int i = 0; i < 60; i++) sA.Tick(0.02f);
+                    Check("susto: dura menos de un segundo y después cuelga normal", !sA.IsStartled && sA.CurrentMode == CreatureActor.Mode.Held && Mathf.Abs(sA.Lift - 1.4f) < 0.2f, $"(Lift={sA.Lift:0.00})");
+                    sA.Drop();
+                    for (int i = 0; i < 120; i++) { sA.ApplyGravity(); Physics.Simulate(0.02f); sA.Tick(0.02f); }
+                    Check("soltar despierta: vuelve a estar de pie, quieta", sA.CurrentMode == CreatureActor.Mode.Idle || sA.CurrentMode == CreatureActor.Mode.Hopping);
+
+                    // Dormida en la mano, con el tiempo puede despertarse sola
+                    CreatureActor.WakeOnGrabChance = 0f;
+                    sA.FallAsleep();
+                    st = 0f; while (st < 12f && sA.CurrentMode != CreatureActor.Mode.FloorLying) { sA.ApplyGravity(); Physics.Simulate(0.02f); sA.Tick(0.02f); st += 0.02f; }
+                    sA.Grab(1.4f);
+                    float held = 0f; while (sA.Asleep && held < 200f) { sA.Tick(0.05f); held += 0.05f; }
+                    Check("dormida en la mano: tarde o temprano se despierta sola (probabilidad por segundo)", !sA.Asleep && held > 0.2f, $"(tardó {held:0.0} s)");
+
+                    // Si la despiertan mientras está somnolienta, cancela la caída
+                    sA.Drop();
+                    for (int i = 0; i < 120; i++) { sA.ApplyGravity(); Physics.Simulate(0.02f); sA.Tick(0.02f); }
+                    sA.FallAsleep();
+                    sA.Tick(0.3f > 0.05f ? 0.05f : 0.3f);
+                    sA.WakeUp();
+                    for (int i = 0; i < 10; i++) sA.Tick(0.05f);
+                    Check("somnolienta: si se despierta antes de caer, sigue de pie", sA.CurrentMode == CreatureActor.Mode.Idle && !sA.Asleep && !sA.ZzzActive);
+                    Object.DestroyImmediate(sGo);
+                }
+                finally
+                {
+                    CreatureActor.WakeOnGrabChance = prevWake;
+                    Physics.simulationMode = sPrevMode;
+                    Object.DestroyImmediate(sTable);
+                    CreatureStore.Clear();
+                }
+            }
+
+            // ---- Día y noche de la sala: foco sobre la mesa e interruptor
+            {
+                Check("día y noche: es de noche a las 2, de día a las 13 y atardece entre medio",
+                      RoomLighting.DaylightAt(2f) < 0.01f && RoomLighting.DaylightAt(13f) > 0.99f && RoomLighting.DaylightAt(23.5f) < 0.01f
+                      && RoomLighting.DaylightAt(19.5f) > 0.3f && RoomLighting.DaylightAt(19.5f) < 0.7f && RoomLighting.DaylightAt(20.6f) < 0.1f && RoomLighting.DaylightAt(6.5f) > 0.3f && RoomLighting.DaylightAt(6.5f) < 0.7f);
+                bool monotonic = true; float prevD = -1f;
+                for (float hh = 4f; hh <= 9f; hh += 0.1f) { float dd = RoomLighting.DaylightAt(hh); if (dd + 1e-4f < prevD) monotonic = false; prevD = dd; }
+                prevD = 2f;
+                for (float hh = 18f; hh <= 22f; hh += 0.1f) { float dd = RoomLighting.DaylightAt(hh); if (dd > prevD + 1e-4f) monotonic = false; prevD = dd; }
+                Check("día y noche: la luz del día sube de a poco al amanecer y baja de a poco al atardecer (sin saltos)", monotonic);
+
+                var roomGo = new GameObject("RoomTest");
+                var sunGo = new GameObject("SunTest"); var sunL = sunGo.AddComponent<Light>(); sunL.type = LightType.Directional;
+                var camGo = new GameObject("CamTest"); var camT = camGo.AddComponent<Camera>();
+                camT.transform.position = new Vector3(0f, 8f, -14f);
+                try
+                {
+                    RoomBuilder.Build(roomGo.transform, sunL);
+                    RoomLighting.HourOverride = 23f;
+                    var rl = RoomLighting.Create(roomGo.transform, sunL, camT);
+                    var parts = RoomBuilder.Parts;
+                    Check("noche: se prende solo el foco sobre la mesa, con el interruptor en 'encendido'",
+                          rl.IsDark && rl.LampOn && rl.LampLevel > 0.99f && parts.LampLight != null && parts.LampLight.enabled && parts.LampLight.intensity > 2f
+                          && parts.LampLight.type == LightType.Spot && parts.LampLight.transform.position.y > 8f && Vector3.Dot(parts.LampLight.transform.forward, Vector3.down) > 0.99f);
+                    Check("noche: la luz que entra por la ventana es de luna (azulada y suave) y el ambiente se oscurece",
+                          sunL.color.b > sunL.color.r && sunL.intensity < 0.5f && RenderSettings.ambientSkyColor.b > RenderSettings.ambientSkyColor.r && RenderSettings.ambientSkyColor.maxColorComponent < 0.5f);
+                    Check("noche: hay estrellas, luna y la lámpara de pie encendida",
+                          parts.StarsMat.color.a > 0.9f && parts.Moon.activeSelf && parts.FloorLight.intensity > 0.9f * parts.FloorLightBase);
+
+                    // El interruptor: se alcanza con el rayo del cursor y apaga / prende el foco
+                    Vector3 plate = parts.SwitchCollider.bounds.center;
+                    var ray = new Ray(camT.transform.position, (plate - camT.transform.position).normalized);
+                    Check("interruptor: el rayo del cursor lo alcanza (y no uno que apunta a otro lado)", rl.RaySwitch(ray) && !rl.RaySwitch(new Ray(camT.transform.position, Vector3.down)));
+                    rl.Toggle();
+                    for (int i = 0; i < 20; i++) rl.Tick(0.05f);
+                    Check("interruptor: apagado, el foco se apaga de a poco y la palanca cambia de lado",
+                          !rl.LampOn && rl.LampLevel < 0.01f && !parts.LampLight.enabled && parts.SwitchRocker.localEulerAngles.x > 300f);
+                    rl.Toggle();
+                    for (int i = 0; i < 20; i++) rl.Tick(0.05f);
+                    Check("interruptor: encendido otra vez, el foco vuelve y la palanca también", rl.LampOn && rl.LampLevel > 0.99f && parts.SwitchRocker.localEulerAngles.x < 60f);
+
+                    // Amanece: el foco se apaga solo, entra el sol y el cielo se aclara
+                    RoomLighting.HourOverride = 13f;
+                    for (int i = 0; i < 20; i++) rl.Tick(0.05f);
+                    Check("día: sin que nadie lo toque, el foco se apaga, el sol es cálido y fuerte y desaparecen estrellas y luna",
+                          !rl.IsDark && !rl.LampOn && rl.LampLevel < 0.01f && sunL.intensity > 1.2f && sunL.color.r > sunL.color.b
+                          && parts.StarsMat.color.a < 0.05f && !parts.Moon.activeSelf && parts.FloorLight.intensity < 0.05f && parts.SkyMat.color.r > 0.9f);
+                    // Si de día se prende a mano, se queda prendido; al anochecer sigue prendido y de madrugada se apaga solo
+                    rl.Toggle();
+                    for (int i = 0; i < 20; i++) rl.Tick(0.05f);
+                    bool manualDay = rl.LampOn && rl.LampLevel > 0.99f;
+                    RoomLighting.HourOverride = 3f;
+                    rl.Tick(0.05f);
+                    Check("interruptor: de día se puede prender a mano y al llegar la noche queda prendido", manualDay && rl.LampOn);
+                    RoomLighting.HourOverride = 12f;
+                    rl.Tick(0.05f);
+                    Check("amanecer: el foco se apaga solo aunque estuviera prendido", !rl.LampOn);
+
+                    // La pantalla se esconde si la cámara está por encima (si no taparía la mesa)
+                    camT.transform.position = new Vector3(0f, 16f, -3f); rl.Tick(0.05f);
+                    bool hiddenAbove = !parts.LampRenderers[1].enabled;
+                    camT.transform.position = new Vector3(0f, 8f, -14f); rl.Tick(0.05f);
+                    Check("foco: la cámara por encima lo esconde (no tapa la mesa) y por debajo lo muestra", hiddenAbove && parts.LampRenderers[1].enabled);
+                    Check("foco: con la cámara normal de la mesa (arriba y atrás) se ve y no tapa; mirando desde arriba del todo se esconde",
+                          !RoomLighting.LampBlocksView(new Vector3(0f, 15f, -13f), 11.7f) && RoomLighting.LampBlocksView(new Vector3(0f, 16.5f, -3f), 11.7f) && !RoomLighting.LampBlocksView(new Vector3(0f, 9f, -14f), 11.7f));
+
+                    var mode = RoomLighting.Mode;
+                    RoomLighting.HourOverride = -1f;
+                    var seen = new HashSet<RoomLighting.TimeMode>();
+                    for (int i = 0; i < 3; i++) seen.Add(rl.NextMode());
+                    Check("hora: los tres modos (real, rápida, siempre de día) se recorren en ciclo", seen.Count == 3);
+                    float prevManual = RoomLighting.ManualHour;
+                    rl.SetManualHour(23.5f); rl.Tick(0.05f);
+                    bool manualNight = Mathf.Abs(rl.Hour - 23.5f) < 0.01f && rl.IsDark && RoomLighting.Mode == RoomLighting.TimeMode.Manual && RoomLighting.HourText(23.5f) == "23:30";
+                    bool jumpedDay = !rl.JumpDayNight() && !rl.IsDark && Mathf.Abs(rl.Hour - 13f) < 0.01f;
+                    bool jumpedNight = rl.JumpDayNight() && rl.IsDark && Mathf.Abs(rl.Hour - 23f) < 0.01f;
+                    Check("hora a mano: se fija la hora (queda de noche a las 23:30) y el salto día/noche va y vuelve", manualNight && jumpedDay && jumpedNight);
+                    for (int i = 0; i < 20; i++) rl.Tick(0.05f);
+                    Check("hora a mano: al saltar a la noche el foco se prende solo y se ven las estrellas", rl.LampOn && rl.LampLevel > 0.99f && parts.StarsMat.color.a > 0.9f);
+                    RoomLighting.ManualHour = prevManual;
+                    rl.SetMode(mode);
+                }
+                finally
+                {
+                    RoomLighting.HourOverride = -1f;
+                    Object.DestroyImmediate(roomGo); Object.DestroyImmediate(sunGo); Object.DestroyImmediate(camGo);
+                }
+            }
+
             // ---- Pintar gris sobre colores (también al repintar un accesorio guardado, cuya capa se reconstruye de la cara)
             {
                 const int N = 512;

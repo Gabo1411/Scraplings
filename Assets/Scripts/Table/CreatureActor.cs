@@ -21,7 +21,7 @@ namespace CardboardPets.Table
     /// </summary>
     public class CreatureActor : MonoBehaviour
     {
-        public enum Mode { Spawning, Idle, Hopping, Held, Falling, Trashed, FloorFall, FloorLying, Lying, StandUp, Charging }
+        public enum Mode { Spawning, Idle, Hopping, Held, Falling, Trashed, FloorFall, FloorLying, Lying, StandUp, Charging, Drowsy }
 
         public const float Gravity = 22f;
 
@@ -130,6 +130,8 @@ namespace CardboardPets.Table
             foreach (var pa in data.Accessories) AccessoryView.Create(pa, visual, false);
 
             BuildRing();
+            BuildZzz();
+            BuildExclaim();
 
             // "Personalidad" mínima derivada de la forma y un poco de azar.
             float m = Mathf.Max(WorldWidth, WorldHeight);
@@ -215,7 +217,21 @@ namespace CardboardPets.Table
 
         public void Grab(float lift)
         {
+            // Una criatura dormida tendida en la mesa se agarra como cualquier otra: el cuerpo físico se retira y cuelga de la mano.
+            if (hullGo != null || rb != null)
+            {
+                Ground = BodyGround;
+                Lift = Mathf.Max(Lift, restOffsetY);
+                DropBody();
+                OnTable = false;
+                var pick = GetComponent<BoxCollider>();
+                if (pick != null) pick.enabled = true;
+            }
             CurrentMode = Mode.Held;
+            lean = 0f;
+            heldWake = 0f;
+            // Al agarrarla puede despertarse del susto; si no, sigue dormida colgando de la mano.
+            if (Asleep && Random.value < WakeOnGrabChance) WakeUp();
             visitExcite = 0; ChargeTarget = null; ChargeImpact = false;
             heldLift = lift;
             heldTarget = Ground;
@@ -276,13 +292,14 @@ namespace CardboardPets.Table
         // ---- caída al suelo (físicas), reaparición en la mesa y pararse
 
         /// <summary>Se puede agarrar solo si está de pie sobre la mesa (o cayendo sobre ella).</summary>
-        public bool CanBeGrabbed => CurrentMode == Mode.Idle || CurrentMode == Mode.Hopping || CurrentMode == Mode.Falling;
+        public bool CanBeGrabbed => CurrentMode == Mode.Idle || CurrentMode == Mode.Hopping || CurrentMode == Mode.Falling || CurrentMode == Mode.Drowsy ||
+                                    (CurrentMode == Mode.FloorLying && Asleep && OnTable);
 
         /// <summary>Está fuera de la mesa o tendida: al guardar se toma el centro de la mesa como posición.</summary>
         public bool IsDownOrAway => CurrentMode == Mode.FloorFall || CurrentMode == Mode.FloorLying ||
                                     CurrentMode == Mode.Lying || CurrentMode == Mode.StandUp;
 
-        public bool ReadyToRespawn => CurrentMode == Mode.FloorLying && lieTimer >= FloorRespawnDelay;
+        public bool ReadyToRespawn => CurrentMode == Mode.FloorLying && !OnTable && lieTimer >= FloorRespawnDelay;      // las que quedaron sobre la mesa se paran ahí mismo (o siguen dormidas): no se las lleva al centro
 
         /// <summary>Punto más bajo de la criatura (mundo) mientras es un cuerpo físico; útil para pruebas.</summary>
         public float LowestPointY
@@ -395,7 +412,8 @@ namespace CardboardPets.Table
             visual.localPosition = Vector3.zero;
 
             float yaw = (FaceCamera ? ctx.CameraYaw : 0f) + yawTurn;
-            transform.SetPositionAndRotation(new Vector3(Ground.x, ctx.SurfaceY + Lift, Ground.y), Quaternion.Euler(0f, yaw, 0f));
+            transform.SetPositionAndRotation(new Vector3(Ground.x, ctx.SurfaceY + Lift, Ground.y), Quaternion.Euler(0f, yaw, 0f) * Quaternion.Euler(bodyLean, 0f, 0f));
+            bodyLean = 0f;
 
             rb = gameObject.AddComponent<Rigidbody>();
             rb.mass = 0.3f;
@@ -450,7 +468,11 @@ namespace CardboardPets.Table
             lieTimer = 0f;
         }
 
-        void TickFloorLying(float dt) { lieTimer += dt; }
+        void TickFloorLying(float dt)
+        {
+            lieTimer += dt;
+            if (Asleep && OnTable) Ground = BodyGround;          // para que el anillo de "se puede agarrar" y el nombre sigan a la criatura
+        }
 
         /// <summary>Reaparece sobre la mesa tendida igual que cayó (misma pose), con un "pop".</summary>
         public void AppearOnTable(Vector2 ground)
@@ -481,7 +503,7 @@ namespace CardboardPets.Table
         public bool OnTable { get; private set; }
 
         /// <summary>Quedó sobre la mesa y ya pasó un instante: puede pararse ahí mismo.</summary>
-        public bool ReadyToStandInPlace => CurrentMode == Mode.FloorLying && OnTable && lieTimer >= 0.35f;
+        public bool ReadyToStandInPlace => CurrentMode == Mode.FloorLying && OnTable && !Asleep && lieTimer >= 0.35f;
 
         /// <summary>Dónde está (X, Z) mientras es un cuerpo físico o está tendida.</summary>
         public Vector2 BodyGround => new Vector2(transform.position.x, transform.position.z);
@@ -548,6 +570,317 @@ namespace CardboardPets.Table
             vy = 0f;
         }
 
+        // ---- dormir: de noche, con el foco de la mesa apagado
+
+        /// <summary>Probabilidad de despertarse del susto al ser agarrada dormida (si no, sigue dormida en la mano).</summary>
+        public static float WakeOnGrabChance = 0.35f;
+        /// <summary>Probabilidad por segundo de despertarse sola mientras está dormida en la mano.</summary>
+        public const float WakeWhileHeldPerSecond = 0.08f;
+        public const float DrowsyTime = 1.1f;
+
+        /// <summary>Quiere estar dormida: no deambula, no embiste ni patea, y queda tendida. Se limpia con WakeUp.</summary>
+        public bool Asleep { get; private set; }
+        /// <summary>Sueltan Zzz mientras duerme (para las pruebas).</summary>
+        public bool ZzzActive => zzzOn;
+        /// <summary>Ya se mandó despertar con un retraso y todavía no pasó.</summary>
+        public bool WakePending => wakeDelay >= 0f;
+
+        float drowsyT, wakeDelay = -1f, heldWake;
+        int tipSign = 1;
+        ParticleSystem zzz;
+        bool zzzOn;
+
+        /// <summary>Puede empezar a dormirse ahora: está quieta de pie y todavía no se durmió.</summary>
+        public bool CanFallAsleep => CurrentMode == Mode.Idle && !Asleep;
+
+        /// <summary>Se duerme: bosteza, se inclina y cae con físicas (de frente o de espaldas, al azar). Despierta con WakeUp.</summary>
+        public void FallAsleep()
+        {
+            Asleep = true;
+            wakeDelay = -1f;
+            if (CurrentMode == Mode.Idle) BeginDrowsy(DrowsyTime);
+        }
+
+        void BeginDrowsy(float time)
+        {
+            CurrentMode = Mode.Drowsy;
+            drowsyT = 0f;
+            drowsyLen = Mathf.Max(0.05f, time);
+            tipSign = Random.value < 0.5f ? 1 : -1;
+            visitExcite = 0; ChargeTarget = null; ChargeImpact = false;
+        }
+
+        float drowsyLen = DrowsyTime;
+        float lean, bodyLean;                                  // inclinación (grados) hacia atrás (+) o adelante (-) al dormirse
+
+        void TickDrowsy(float dt)
+        {
+            drowsyT += dt;
+            float u = Mathf.Clamp01(drowsyT / drowsyLen);
+            // Bostezo: se agacha despacio, se estira un poco y se va inclinando hacia donde va a caer.
+            squash = 1f - 0.16f * Mathf.Sin(Mathf.Min(u * 1.6f, 1f) * Mathf.PI) + 0.05f * Mathf.Sin(time * 2f);
+            roll = 2f * Mathf.Sin(time * 3f) * (1f - u);
+            // Se va echando hacia atrás o hacia adelante (pivotando sobre la base): al final ya pasó el punto de no retorno.
+            lean = tipSign * 32f * u * u;
+            Lift = WorldWidth * 0.5f * Mathf.Sin(Mathf.Abs(lean) * Mathf.Deg2Rad);
+            yawTurn = Mathf.SmoothDamp(yawTurn, 0f, ref yawVel, 0.25f, Mathf.Infinity, dt);
+            if (u < 1f) return;
+
+            squash = 1f; roll = 0f;
+            bodyLean = lean; lean = 0f;
+            // Se cae: un empujoncito hacia adelante o hacia atrás respecto de la cámara, y la gravedad hace el resto.
+            float yaw = (FaceCamera ? ctx.CameraYaw : 0f) + yawTurn;
+            Vector3 right = Quaternion.Euler(0f, yaw, 0f) * Vector3.right;
+            Vector3 fwd = Quaternion.Euler(0f, yaw, 0f) * Vector3.forward;
+            // Eje de giro: +right la manda hacia atrás (de espaldas), -right hacia adelante (de frente).
+            BecomeBody(new Rect(-100f, -100f, 200f, 200f), -fwd * tipSign * 0.35f, right * (tipSign * 2.4f), 0.04f);
+        }
+
+        /// <summary>Se despierta (con un pequeño retraso opcional, para que no despierten todas juntas). Se para donde está.</summary>
+        public void WakeUp(float delay = 0f)
+        {
+            if (!Asleep) return;
+            if (delay > 0f) { wakeDelay = delay; return; }
+            Asleep = false;
+            wakeDelay = -1f;
+            if (CurrentMode == Mode.Held) Startle();                 // se despierta en la mano: del susto pega un brinco
+            if (CurrentMode == Mode.Drowsy)
+            {
+                CurrentMode = Mode.Idle;
+                squash = 1f; roll = 0f; lean = 0f;
+                idleTimer = Random.Range(0.4f, 1.2f);
+            }
+            // Si está tendida en la mesa, TableController la para (ReadyToStandInPlace); si está en la mano, sigue despierta.
+        }
+
+        // ---- susto: despertarse en la mano del jugador
+
+        public const float StartleTime = 0.85f;
+        float startledT;
+        /// <summary>Está en pleno susto (se acaba de despertar en la mano): brinca, se sacude y muestra un "!".</summary>
+        public bool IsStartled => startledT > 0f;
+        /// <summary>Cuántos "!" hay en el aire (para las pruebas).</summary>
+        public int ExclaimCount => exclaim != null ? exclaim.particleCount : 0;
+
+        ParticleSystem exclaim;
+        static Texture2D exTex;
+        static Material exMat;
+
+        void Startle()
+        {
+            startledT = StartleTime;
+            EmitExclaim();
+        }
+
+        void BuildExclaim()
+        {
+            if (exTex == null) exTex = BuildExclaimTexture();
+            if (exMat == null) exMat = new Material(Shader.Find("Sprites/Default")) { mainTexture = exTex };
+
+            var go = new GameObject("Exclaim");
+            go.transform.SetParent(transform, false);
+            exclaim = go.AddComponent<ParticleSystem>();
+            exclaim.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+
+            var main = exclaim.main;
+            main.loop = false;
+            main.startLifetime = 1.1f;
+            main.startSpeed = 0f;
+            main.startSize = 0.6f;
+            main.startColor = Color.white;
+            main.maxParticles = 4;
+            main.simulationSpace = ParticleSystemSimulationSpace.Local;       // acompaña a la criatura mientras la lleva la mano
+            main.playOnAwake = false;
+
+            var emission = exclaim.emission;
+            emission.enabled = false;
+
+            // Aparece de golpe, un poco más grande, y se acomoda.
+            var size = exclaim.sizeOverLifetime;
+            size.enabled = true;
+            size.size = new ParticleSystem.MinMaxCurve(1f, new AnimationCurve(new Keyframe(0f, 0.15f), new Keyframe(0.1f, 1.3f), new Keyframe(0.25f, 1f), new Keyframe(1f, 1f)));
+
+            var col = exclaim.colorOverLifetime;
+            col.enabled = true;
+            var grad = new Gradient();
+            grad.SetKeys(new[] { new GradientColorKey(Color.white, 0f), new GradientColorKey(Color.white, 1f) },
+                         new[] { new GradientAlphaKey(1f, 0f), new GradientAlphaKey(1f, 0.65f), new GradientAlphaKey(0f, 1f) });
+            col.color = grad;
+
+            var rend = go.GetComponent<ParticleSystemRenderer>();
+            rend.sharedMaterial = exMat;
+            rend.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            rend.receiveShadows = false;
+            rend.sortingOrder = 6;
+        }
+
+        void EmitExclaim()
+        {
+            if (exclaim == null) return;
+            var box = GetComponent<BoxCollider>();
+            Vector3 center = box != null ? transform.TransformPoint(box.center) : transform.position;
+            Vector3 head = center + Vector3.up * (WorldHeight * 0.45f + 0.3f) + transform.right * (WorldWidth * 0.4f + 0.25f);      // al costado de la cabeza: así no queda tapado por el nombre
+            exclaim.Play();
+            exclaim.Emit(new ParticleSystem.EmitParams
+            {
+                position = exclaim.transform.InverseTransformPoint(head),
+                velocity = new Vector3(0f, 0.25f, 0f),
+                startSize = 0.7f * Mathf.Clamp(Mathf.Max(WorldWidth, WorldHeight) / 1.5f, 0.8f, 1.6f),
+                startLifetime = 1.1f,
+                rotation = Random.Range(-8f, 8f),
+                startColor = Color.white,
+            }, 1);
+        }
+
+        /// <summary>Un "!" amarillo con contorno oscuro, dibujado por código.</summary>
+        static Texture2D BuildExclaimTexture()
+        {
+            const int n = 64;
+            var tex = new Texture2D(n, n, TextureFormat.RGBA32, true) { wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Bilinear, name = "Exclaim" };
+            var px = new Color32[n * n];
+            for (int y = 0; y < n; y++)
+                for (int x = 0; x < n; x++)
+                {
+                    var q = new Vector2(x + 0.5f, y + 0.5f);
+                    // Barra que se afina hacia abajo + punto.
+                    float topW = 9f, botW = 4.5f, y0 = 24f, y1 = 56f;
+                    float t = Mathf.Clamp01((q.y - y0) / (y1 - y0));
+                    float half = Mathf.Lerp(botW, topW, t);
+                    float dBar = Mathf.Max(Mathf.Abs(q.x - 32f) - half, Mathf.Max(y0 - q.y, q.y - y1));
+                    float dDot = Vector2.Distance(q, new Vector2(32f, 12f)) - 6.5f;
+                    float dist = Mathf.Min(dBar, dDot);                    // negativo adentro
+                    float fill = Mathf.Clamp01(0.5f - dist);
+                    float edge = Mathf.Clamp01(4.5f - dist);
+                    Color col = Color.Lerp(new Color(0.20f, 0.12f, 0.07f), new Color(1f, 0.82f, 0.25f), fill);
+                    col.a = edge;
+                    px[y * n + x] = col;
+                }
+            tex.SetPixels32(px);
+            tex.Apply(true);
+            return tex;
+        }
+
+        void TickWake(float dt)
+        {
+            if (wakeDelay < 0f) return;
+            wakeDelay -= dt;
+            if (wakeDelay <= 0f) { wakeDelay = -1f; WakeUp(); }
+        }
+
+        static Texture2D zTex;
+        static Material zMat;
+
+        void BuildZzz()
+        {
+            if (zTex == null) zTex = BuildZTexture();
+            if (zMat == null) zMat = new Material(Shader.Find("Sprites/Default")) { mainTexture = zTex };
+
+            var go = new GameObject("Zzz");
+            go.transform.SetParent(transform, false);
+            zzz = go.AddComponent<ParticleSystem>();
+            zzz.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+
+            // Las Z se emiten por código (ver UpdateZzz), de a tres seguidas y cada una con su tamaño y su lugar.
+            var main = zzz.main;
+            main.loop = false;
+            main.startLifetime = 2.4f;
+            main.startSpeed = 0f;
+            main.startSize = 0.4f;
+            main.startColor = Color.white;
+            main.maxParticles = 24;
+            main.simulationSpace = ParticleSystemSimulationSpace.World;
+            main.playOnAwake = false;
+
+            var emission = zzz.emission;
+            emission.enabled = false;
+
+            var col = zzz.colorOverLifetime;
+            col.enabled = true;
+            var grad = new Gradient();
+            grad.SetKeys(new[] { new GradientColorKey(Color.white, 0f), new GradientColorKey(Color.white, 1f) },
+                         new[] { new GradientAlphaKey(0f, 0f), new GradientAlphaKey(1f, 0.12f), new GradientAlphaKey(1f, 0.6f), new GradientAlphaKey(0f, 1f) });
+            col.color = grad;
+
+            var rend = go.GetComponent<ParticleSystemRenderer>();
+            rend.sharedMaterial = zMat;
+            rend.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            rend.receiveShadows = false;
+            rend.sortingOrder = 5;
+        }
+
+        // Tres Z que van creciendo y subiendo en diagonal ("z Z Z"), una tras otra; después una pausa y se repite.
+        static readonly Vector3[] zzzOffsets = { new Vector3(0f, 0f, 0f), new Vector3(0.22f, 0.3f, 0f), new Vector3(0.5f, 0.65f, 0f) };
+        static readonly float[] zzzSizes = { 0.26f, 0.38f, 0.54f };
+        const float ZzzStep = 0.45f, ZzzPause = 1.7f;
+        int zzzIndex;
+        float zzzTimer;
+        /// <summary>Cuántas Z hay en el aire ahora (para las pruebas).</summary>
+        public int ZzzCount => zzz != null ? zzz.particleCount : 0;
+
+        /// <summary>Una "Z" de cartón: crema con contorno oscuro, dibujada por código.</summary>
+        static Texture2D BuildZTexture()
+        {
+            const int n = 64;
+            var tex = new Texture2D(n, n, TextureFormat.RGBA32, true) { wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Bilinear, name = "Zzz" };
+            Vector2 a = new Vector2(14, 50), b = new Vector2(50, 50), c = new Vector2(14, 14), d = new Vector2(50, 14);    // trazos: arriba, diagonal, abajo
+            var px = new Color32[n * n];
+            for (int y = 0; y < n; y++)
+                for (int x = 0; x < n; x++)
+                {
+                    var q = new Vector2(x + 0.5f, y + 0.5f);
+                    float dist = Mathf.Min(Mathf.Min(SegDist(q, a, b), SegDist(q, b, c)), SegDist(q, c, d));
+                    float fill = Mathf.Clamp01(5.5f - dist + 0.5f), edge = Mathf.Clamp01(9f - dist + 0.5f);
+                    Color col = Color.Lerp(new Color(0.20f, 0.12f, 0.07f), new Color(1f, 0.96f, 0.82f), fill);
+                    col.a = edge;
+                    px[y * n + x] = col;
+                }
+            tex.SetPixels32(px);
+            tex.Apply(true);
+            return tex;
+        }
+
+        static float SegDist(Vector2 p, Vector2 a, Vector2 b)
+        {
+            Vector2 pa = p - a, ba = b - a;
+            float h = Mathf.Clamp01(Vector2.Dot(pa, ba) / Vector2.Dot(ba, ba));
+            return (pa - ba * h).magnitude;
+        }
+
+        /// <summary>Las Zzz salen de la cabeza mientras duerme (de a tres, una tras otra); se apagan al despertar.</summary>
+        void UpdateZzz(float dt)
+        {
+            if (zzz == null) return;
+            bool want = Asleep && CurrentMode != Mode.Trashed && CurrentMode != Mode.Spawning;
+            if (want != zzzOn)
+            {
+                zzzOn = want;
+                zzzIndex = 0; zzzTimer = 0.2f;
+                if (want) zzz.Play(); else zzz.Stop(true, ParticleSystemStopBehavior.StopEmitting);
+            }
+            if (!want) return;
+
+            var box = GetComponent<BoxCollider>();
+            Vector3 center = box != null ? transform.TransformPoint(box.center) : transform.position;
+            Vector3 head = center + Vector3.up * (WorldHeight * 0.45f + 0.15f);
+            zzz.transform.position = head;
+
+            zzzTimer -= dt;
+            if (zzzTimer > 0f) return;
+            var ep = new ParticleSystem.EmitParams
+            {
+                position = head + zzzOffsets[zzzIndex] * Mathf.Max(0.8f, WorldWidth * 0.5f),
+                velocity = new Vector3(0.05f, 0.14f, 0f),
+                startSize = zzzSizes[zzzIndex] * Mathf.Clamp(Mathf.Max(WorldWidth, WorldHeight) / 1.5f, 0.8f, 1.6f),
+                startLifetime = 2.6f,
+                rotation = Random.Range(-14f, 14f),
+                startColor = Color.white,
+            };
+            zzz.Emit(ep, 1);
+            zzzIndex++;
+            if (zzzIndex >= zzzOffsets.Length) { zzzIndex = 0; zzzTimer = ZzzPause; }
+            else zzzTimer = ZzzStep;
+        }
+
         // ---- comportamientos entre criaturas: embestir y visitar
 
         /// <summary>Segundos hasta que pueda iniciar otro comportamiento (así no es una pelea constante).</summary>
@@ -566,7 +899,7 @@ namespace CardboardPets.Table
         int visitExcite;
         CreatureActor visitTarget;
 
-        public bool CanStartBehavior => CurrentMode == Mode.Idle && BehaviorCooldown <= 0f && kickTimer < 0f;
+        public bool CanStartBehavior => CurrentMode == Mode.Idle && !Asleep && BehaviorCooldown <= 0f && kickTimer < 0f;
 
         /// <summary>Se agacha, toma impulso y se lanza contra "target" (el choque lo resuelve la mesa con ChargeImpact).</summary>
         public void BeginCharge(CreatureActor target)
@@ -684,7 +1017,7 @@ namespace CardboardPets.Table
         public bool KickReady;
         float kickTimer = -1f;
 
-        public bool CanKick => (CurrentMode == Mode.Idle || CurrentMode == Mode.Hopping) && KickCooldown <= 0f && kickTimer < 0f;
+        public bool CanKick => (CurrentMode == Mode.Idle || CurrentMode == Mode.Hopping) && !Asleep && KickCooldown <= 0f && kickTimer < 0f;
         public bool IsStanding => CurrentMode == Mode.Idle || CurrentMode == Mode.Hopping || CurrentMode == Mode.Falling || CurrentMode == Mode.Charging;
 
         /// <summary>Se lanza a patear: un saltito hacia la pelota y, a mitad del salto, sale el golpe (KickReady).</summary>
@@ -730,10 +1063,13 @@ namespace CardboardPets.Table
                 case Mode.Lying: TickLying(dt); break;
                 case Mode.StandUp: TickStandUp(dt); break;
                 case Mode.Charging: TickCharging(dt); break;
+                case Mode.Drowsy: TickDrowsy(dt); break;
             }
 
+            TickWake(dt);
             if (CurrentMode == Mode.Idle || CurrentMode == Mode.Hopping) ClampToMat(dt);
             ApplyPose(dt);
+            UpdateZzz(dt);
         }
 
         Vector2 CameraRight()
@@ -765,6 +1101,7 @@ namespace CardboardPets.Table
             roll = Mathf.SmoothDamp(roll, 2.5f * Mathf.Sin(time * 1.3f), ref rollVel, 0.15f, Mathf.Infinity, dt);
             yawTurn = Mathf.SmoothDamp(yawTurn, 0f, ref yawVel, 0.25f, Mathf.Infinity, dt);
 
+            if (Asleep) { BeginDrowsy(0.5f); return; }                 // la soltaron dormida: se vuelve a caer
             if (idleTimer <= 0f) StartWander();
         }
 
@@ -838,13 +1175,29 @@ namespace CardboardPets.Table
         void TickHeld(float dt)
         {
             Ground = Vector2.SmoothDamp(Ground, heldTarget, ref gVel, 0.07f, Mathf.Infinity, dt);
-            Lift = Mathf.SmoothDamp(Lift, heldLift, ref lVel, 0.14f, Mathf.Infinity, dt);
+            // Susto: un brinco corto en la mano (sube y vuelve a colgar).
+            float startleK = 0f, startleU = 1f;
+            if (startledT > 0f)
+            {
+                startledT = Mathf.Max(0f, startledT - dt);
+                startleU = 1f - startledT / StartleTime;                      // 0 al empezar, 1 al terminar
+                startleK = 1f - startleU;                                       // 1 al empezar, 0 al terminar
+            }
+            float startleHop = startledT > 0f ? 0.45f * Mathf.Sin(Mathf.Min(startleU * 2.2f, 1f) * Mathf.PI) : 0f;
+            Lift = Mathf.SmoothDamp(Lift, heldLift + startleHop, ref lVel, startledT > 0f ? 0.05f : 0.14f, Mathf.Infinity, dt);
 
             float swing = Mathf.Clamp(-Vector2.Dot(gVel, CameraRight()) * 4f, -28f, 28f) + 2.5f * Mathf.Sin(time * 3.4f);
-            roll = Mathf.SmoothDamp(roll, swing, ref rollVel, 0.1f, Mathf.Infinity, dt);
-            squash = Mathf.Lerp(squash, 1.06f + 0.02f * Mathf.Sin(time * 10f), 10f * dt);
+            if (Asleep) swing = swing * 1.5f + 7f * Mathf.Sin(time * 1.1f);             // dormida cuelga floja, balanceándose
+            swing += Mathf.Sin(time * 48f) * 18f * startleK * startleK;                 // se sacude de susto
+            roll = Mathf.SmoothDamp(roll, swing, ref rollVel, startledT > 0f ? 0.03f : Asleep ? 0.22f : 0.1f, Mathf.Infinity, dt);
+            float sq = Asleep ? 1.0f + 0.03f * Mathf.Sin(time * 1.6f) : 1.06f + 0.02f * Mathf.Sin(time * 10f);
+            if (startledT > 0f) sq += 0.32f * startleK * (0.65f + 0.35f * Mathf.Sin(time * 36f));   // se estira de golpe
+            squash = Mathf.Lerp(squash, sq, (startledT > 0f ? 30f : 10f) * dt);
             landSquash = 0f;
             yawTurn = Mathf.SmoothDamp(yawTurn, 0f, ref yawVel, 0.2f, Mathf.Infinity, dt);
+
+            // Dormida en la mano: de a poco puede despertarse.
+            if (Asleep && Random.value < WakeWhileHeldPerSecond * dt) WakeUp();
         }
 
         void TickFalling(float dt)
@@ -900,7 +1253,7 @@ namespace CardboardPets.Table
             // Agarrada, la criatura cuelga de su punto más alto: el balanceo gira alrededor de ese punto.
             float hb = CurrentMode == Mode.Held ? 1f : 0f;
             heldBlend = dt > 0f ? Mathf.MoveTowards(heldBlend, hb, dt * 7f) : hb;
-            Quaternion rot = Quaternion.Euler(0f, 0f, roll);
+            Quaternion rot = Quaternion.Euler(lean, 0f, roll);
             Vector3 pivot = new Vector3(topLocal.x * sx * s, topLocal.y * sy * s, 0f) * heldBlend;
             visual.localRotation = rot;
             visual.localPosition = pivot - rot * pivot;

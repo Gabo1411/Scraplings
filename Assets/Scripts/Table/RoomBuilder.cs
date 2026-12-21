@@ -17,15 +17,21 @@ namespace CardboardPets.Table
         // Ventana en la pared izquierda (x = -HalfX)
         const float WinZ0 = -6.5f, WinZ1 = 6.5f, WinY0 = 7f, WinY1 = 15f;
 
+        /// <summary>Lo que cambia con la hora del día (cielo, lámparas, interruptor) de la última sala construida.</summary>
+        public static RoomParts Parts { get; private set; }
+
         public static Transform Build(Transform parent, Light sun)
         {
             var root = new GameObject("LivingRoom").transform;
             root.SetParent(parent, false);
+            Parts = new RoomParts();
 
             SetupLighting(sun);
             Shell(root);
             Window(root);
             Furniture(root);
+            TableLamp(root);
+            SwitchStation(root);
             DustMotes(root);
             return root;
         }
@@ -110,6 +116,17 @@ namespace CardboardPets.Table
             var sky = Scenery.Plane("Sky", root, new Vector3(x - 3f, (WinY0 + WinY1) * 0.5f, cz), Vector3.back, Vector3.up,
                                     w * 3.2f, h * 3.2f, Scenery.Unlit(Scenery.CreateSky(), Color.white), 1f / (w * 3.2f), false);
             sky.GetComponent<Renderer>().receiveShadows = false;
+            Parts.SkyMat = sky.GetComponent<Renderer>().sharedMaterial;
+
+            // Estrellas (se ven de noche) y luna, entre el cielo y la ventana.
+            Parts.StarsMat = Scenery.Unlit(CreateStars(), new Color(1f, 1f, 1f, 0f));
+            var stars = Scenery.Plane("Stars", root, new Vector3(x - 2.9f, (WinY0 + WinY1) * 0.5f, cz), Vector3.back, Vector3.up,
+                                      w * 3.2f, h * 3.2f, Parts.StarsMat, 1f / (w * 3.2f), false);
+            stars.GetComponent<Renderer>().receiveShadows = false;
+            var moon = Scenery.Sphere("Moon", root, new Vector3(x - 2.2f, 12.6f, cz - 2.2f), Vector3.one * 1.7f,
+                                      Scenery.Emissive(new Color(1f, 0.97f, 0.86f), 1.4f));
+            moon.GetComponent<Renderer>().shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            Parts.Moon = moon;
 
             // Marco blanco y travesaños (proyectan su cuadrícula sobre la mesa)
             var frame = Scenery.Lit(new Color(0.97f, 0.94f, 0.88f), 0.2f);
@@ -238,6 +255,7 @@ namespace CardboardPets.Table
                 new Vector2(0f, 0.25f), new Vector2(0.8f, 0.22f), new Vector2(1.0f, 0.1f), new Vector2(1.05f, 0f)
             }, metal, 24);
             Scenery.Rod("LampPole", root, pos + new Vector3(0f, 0.2f, 0f), pos + new Vector3(0f, 10.2f, 0f), 0.11f, metal);
+            Parts.FloorShadeMat = shadeMat;
             var shade = Scenery.Lathe("LampShade", root, pos + new Vector3(0f, 9.6f, 0f), new[]
             {
                 new Vector2(0.9f, -0.2f), new Vector2(1.0f, 0.4f), new Vector2(1.7f, 1.7f), new Vector2(1.75f, 1.75f)
@@ -253,6 +271,145 @@ namespace CardboardPets.Table
             l.intensity = 1.1f;
             l.range = 24f;
             l.shadows = LightShadows.None;
+            Parts.FloorLight = l;
+            Parts.FloorLightBase = l.intensity;
+        }
+
+        /// <summary>Estrellas sueltas sobre transparente (se mezclan con el cielo según la hora).</summary>
+        static Texture2D CreateStars()
+        {
+            const int w = 256, h = 160;
+            var tex = new Texture2D(w, h, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Bilinear, name = "Stars" };
+            var px = new Color32[w * h];
+            var rnd = new System.Random(77);
+            for (int i = 0; i < 150; i++)
+            {
+                int x = rnd.Next(1, w - 1), y = rnd.Next(1, h - 1);
+                byte a = (byte)rnd.Next(120, 256);
+                px[y * w + x] = new Color32(255, 250, 235, a);
+                if (rnd.NextDouble() < 0.18)                                         // alguna más grande, en cruz
+                {
+                    byte b = (byte)(a / 2);
+                    px[y * w + x + 1] = new Color32(255, 250, 235, b); px[y * w + x - 1] = new Color32(255, 250, 235, b);
+                    px[(y + 1) * w + x] = new Color32(255, 250, 235, b); px[(y - 1) * w + x] = new Color32(255, 250, 235, b);
+                }
+            }
+            tex.SetPixels32(px);
+            tex.Apply(false);
+            return tex;
+        }
+
+        // ------------------------------------------------------------------ Foco sobre la mesa e interruptor
+
+        /// <summary>Foco colgado del techo sobre el centro de la mesa. Se prende de noche (ver RoomLighting).</summary>
+        static void TableLamp(Transform root)
+        {
+            var g = new GameObject("TableLamp").transform;
+            g.SetParent(root, false);
+            g.localPosition = Vector3.zero;
+
+            var metal = Scenery.Lit(new Color(0.20f, 0.17f, 0.14f), 0.4f);
+            var enamel = Scenery.Lit(new Color(0.34f, 0.45f, 0.38f), 0.3f);
+            var bulb = Scenery.Emissive(new Color(1f, 0.88f, 0.62f), 2.2f);
+            Parts.LampBulbMat = bulb;
+
+            const float shadeBottom = 11f, shadeTop = 12.4f;
+            var cord = Scenery.Rod("Cord", g, new Vector3(0f, Height, 0f), new Vector3(0f, shadeTop + 0.2f, 0f), 0.06f, metal);
+            var shade = Scenery.Lathe("Shade", g, new Vector3(0f, shadeBottom, 0f), new[]
+            {
+                new Vector2(0.25f, shadeTop - shadeBottom + 0.2f), new Vector2(0.35f, shadeTop - shadeBottom),
+                new Vector2(2.3f, 0.12f), new Vector2(2.45f, 0f)
+            }, enamel, 32, true);
+            var bulbGo = Scenery.Sphere("Bulb", g, new Vector3(0f, shadeBottom + 0.2f, 0f), Vector3.one * 0.9f, bulb);
+
+            var rends = new[] { cord.GetComponent<Renderer>(), shade.GetComponent<Renderer>(), bulbGo.GetComponent<Renderer>() };
+            foreach (var r in rends) r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;      // la pantalla no tapa su propia luz
+            Parts.LampRenderers = rends;
+            Parts.LampShadeY = shadeTop;
+
+            var lg = new GameObject("LampLight");
+            lg.transform.SetParent(g, false);
+            lg.transform.localPosition = new Vector3(0f, shadeBottom - 0.1f, 0f);
+            lg.transform.localRotation = Quaternion.Euler(90f, 0f, 0f);                   // apunta hacia abajo
+            var l = lg.AddComponent<Light>();
+            l.type = LightType.Spot;
+            l.spotAngle = 105f;
+            l.color = new Color(1f, 0.82f, 0.55f);
+            l.intensity = 0f;
+            l.range = 30f;
+            l.shadows = LightShadows.Soft;
+            l.shadowStrength = 0.75f;
+            l.shadowBias = 0.05f;
+            l.shadowNormalBias = 0.4f;
+            l.enabled = false;
+            Parts.LampLight = l;
+        }
+
+        /// <summary>Dónde está la caja del interruptor: sobre el borde de madera del fondo de la mesa de juegos (x, z) y a la altura del tablero.</summary>
+        public const float SwitchX = 5.6f, SwitchZ = 5.7f, TableTopY = 2f;
+
+        /// <summary>
+        /// Caja del interruptor de la luz sobre el borde de madera del fondo de la mesa (a la vista desde la cámara normal, que mira la mesa
+        /// desde arriba y adelante). Se pulsa con el cursor, con la tecla L o con el botón del panel. Antes estaba en la pared del fondo y en
+        /// una mesita aparte, pero la cámara normal no las mostraba bien. La palanca tiene un piloto ámbar con un halo que respira cuando la
+        /// luz está apagada, para encontrarlo también de noche.
+        /// </summary>
+        static void SwitchStation(Transform root)
+        {
+            var g = new GameObject("LightSwitch").transform;
+            g.SetParent(root, false);
+            g.localPosition = new Vector3(SwitchX, TableTopY, SwitchZ);
+
+            // Caja inclinada hacia atrás para que su cara mire a la cámara (que está arriba y adelante).
+            var boxMat = Scenery.Lit(new Color(0.30f, 0.45f, 0.40f), 0.25f);         // verde oscuro: la palanca crema se destaca sobre él
+            Parts.SwitchPlateMat = boxMat;
+            var box = new GameObject("SwitchBox").transform;
+            box.SetParent(g, false);
+            box.localPosition = new Vector3(0f, 0.74f, 0f);
+            box.localRotation = Quaternion.Euler(32f, 0f, 0f);
+            var body = Scenery.Box("Body", box, Vector3.zero, new Vector3(1.8f, 1.2f, 0.8f), boxMat);
+            body.layer = RoomParts.SwitchLayer;
+            var col = body.AddComponent<BoxCollider>();                                  // Scenery.Box le quita el collider: se vuelve a poner (más grande que la caja, para acertarle fácil)
+            col.size = new Vector3(1.2f, 1.3f, 2.0f);
+            col.center = Vector3.zero;
+            Parts.SwitchCollider = col;
+
+            var pivot = new GameObject("RockerPivot").transform;
+            pivot.SetParent(box, false);
+            pivot.localPosition = new Vector3(0f, -0.05f, -0.4f);
+            var rocker = Scenery.Box("Rocker", pivot, new Vector3(0f, 0f, -0.12f), new Vector3(0.85f, 0.8f, 0.26f), Scenery.Lit(new Color(0.97f, 0.92f, 0.80f), 0.3f));
+            rocker.layer = RoomParts.SwitchLayer;
+            Parts.SwitchRocker = pivot;
+
+            // Piloto ámbar arriba de la palanca.
+            var led = new Material(Shader.Find("Sprites/Default")) { color = new Color(1f, 0.68f, 0.25f) };     // sin luces: brilla igual en el editor y en el juego compilado
+            Parts.SwitchLedMat = led;
+            var dot = Scenery.Sphere("Led", box, new Vector3(0f, 0.47f, -0.42f), Vector3.one * 0.2f, led);
+            dot.GetComponent<Renderer>().shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+
+            // Halo ámbar que respira alrededor del piloto (siempre mira a la cámara): de noche, con la luz apagada, se ve de lejos.
+            var glowGo = new GameObject("LedGlow");
+            glowGo.transform.SetParent(box, false);
+            glowGo.transform.localPosition = new Vector3(0f, 0.47f, -0.55f);
+            var gps = glowGo.AddComponent<ParticleSystem>();
+            gps.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+            var gm = gps.main;
+            gm.loop = true; gm.startLifetime = 2.6f; gm.startSpeed = 0f; gm.startSize = 2.2f; gm.maxParticles = 4;
+            gm.simulationSpace = ParticleSystemSimulationSpace.Local; gm.playOnAwake = false; gm.prewarm = true;
+            gm.startColor = Color.white;
+            var ge = gps.emission; ge.rateOverTime = 0.9f;
+            var gsh = gps.shape; gsh.enabled = false;
+            var gc = gps.colorOverLifetime; gc.enabled = true;
+            var gg = new Gradient();
+            gg.SetKeys(new[] { new GradientColorKey(Color.white, 0f), new GradientColorKey(Color.white, 1f) },
+                       new[] { new GradientAlphaKey(0f, 0f), new GradientAlphaKey(1f, 0.4f), new GradientAlphaKey(0f, 1f) });
+            gc.color = gg;
+            var gr = glowGo.GetComponent<ParticleSystemRenderer>();
+            Parts.SwitchGlowMat = new Material(Shader.Find("Sprites/Default")) { mainTexture = CardboardTextures.CreateRadialSoft(32), color = new Color(1f, 0.62f, 0.2f, 0f) };
+            gr.sharedMaterial = Parts.SwitchGlowMat;
+            gr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            gr.receiveShadows = false;
+            gps.Play();
         }
 
         static void Plant(Transform root, Vector3 pos, float scale)
@@ -324,6 +481,7 @@ namespace CardboardPets.Table
 
             var rend = go.GetComponent<ParticleSystemRenderer>();
             rend.sharedMaterial = new Material(Shader.Find("Sprites/Default")) { mainTexture = CardboardTextures.CreateRadialSoft(32) };
+            Parts.DustMat = rend.sharedMaterial;
             rend.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             ps.Play();
         }

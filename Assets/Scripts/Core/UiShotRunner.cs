@@ -223,6 +223,14 @@ namespace CardboardPets.Core
             Debug.LogWarning("[UiShot] no hay un accesorio llamado " + name);
         }
 
+        /// <summary>Pone la hora "a mano" (y la sala la sigue): para ver el panel de hora con el control deslizante.</summary>
+        public static void Manual(float hour)
+        {
+            CardboardPets.Table.RoomLighting.HourOverride = -1f;
+            CardboardPets.Table.RoomLighting.ManualHour = hour;
+            CardboardPets.Table.RoomLighting.Mode = CardboardPets.Table.RoomLighting.TimeMode.Manual;
+        }
+
         /// <summary>Vacía la mesa en memoria (sin tocar el disco): sirve para ver el menú con las criaturas de muestra.</summary>
         public static void ClearStore() { CreatureStore.Clear(); }
 
