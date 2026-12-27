@@ -12,6 +12,8 @@ namespace CardboardPets.Table
         Rect TableRect { get; }                    // el tablero completo (el tapete más el borde de madera)
         float CameraYaw { get; }                   // grados
         Vector2 PickWanderTarget(CreatureActor who);
+        /// <summary>¿Puede saltar de un punto a otro sin llevarse por delante una decoración?</summary>
+        bool CanLeap(Vector2 from, Vector2 to, CreatureActor who);
     }
 
     /// <summary>
@@ -100,7 +102,7 @@ namespace CardboardPets.Table
             worldScale = scale;
 
             var poly = new List<Vector2>(data.Polygon);
-            mesh = CardboardMeshBuilder.Build(poly, data.Thickness, 0.45f);
+            mesh = CardboardMeshBuilder.Build(poly, data.Thickness);
 
             var vgo = new GameObject("Visual");
             vgo.transform.SetParent(transform, false);
@@ -946,6 +948,7 @@ namespace CardboardPets.Table
                     float gap = 0.5f * (HalfWidth + ChargeTarget.HalfWidth);
                     chargeFrom = Ground;
                     chargeTo = Ground + chargeDir * Mathf.Min(Mathf.Max(0f, dist - gap), MaxLeap);
+                    if (!ctx.CanLeap(chargeFrom, chargeTo, this)) { squash = 1f; roll = 0f; EndCharge(); return; }   // hay algo en el medio: desiste
                     chargePhase = 1;
                     chargeT = 0f;
                 }
@@ -1105,8 +1108,23 @@ namespace CardboardPets.Table
             if (idleTimer <= 0f) StartWander();
         }
 
+        float blockedT;
+
+        /// <summary>Lo aparta de un obstáculo (también el salto en curso, para que no lo deshaga).</summary>
+        public void Push(Vector2 delta, float dt)
+        {
+            Ground += delta;
+            hopFrom += delta;
+            hopTo += delta;
+            chargeFrom += delta;
+            chargeTo += delta;
+            blockedT += dt;
+            if (blockedT > 1f) { hopTarget = hopTo; blockedT = 0f; }      // no hay paso: deja de insistir
+        }
+
         void StartWander()
         {
+            blockedT = 0f;
             if (Random.value < 0.2f)
             {
                 // salto en el lugar, como quien se emociona

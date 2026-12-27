@@ -205,7 +205,7 @@ namespace CardboardPets.Menu
 
             GUILayout.Space(8f);
             if (GUILayout.Button("Borrar la partida guardada", GUILayout.Height(32f)))
-                UiKit.Confirm("Borrar la partida", "Se borran todas tus criaturas y accesorios. No se puede deshacer.", "Borrar", EraseSave);
+                UiKit.Confirm("Borrar la partida", "Se borran todas tus criaturas, decoraciones y accesorios. No se puede deshacer.", "Borrar", EraseSave);
 
             GUILayout.FlexibleSpace();
             if (GUILayout.Button("Volver", GUILayout.Height(36f)) || (Event.current.type == EventType.KeyDown && Event.current.keyCode == KeyCode.Escape && !UiKit.ModalOpen))
@@ -216,6 +216,7 @@ namespace CardboardPets.Menu
         static void EraseSave()
         {
             CreatureStore.Clear();
+            DecorationStore.Clear();
             AccessoryStore.Restore(new List<AccessoryData>());
             SaveSystem.DeleteSave();
             UiKit.Toast("Partida borrada");
@@ -225,7 +226,8 @@ namespace CardboardPets.Menu
         void Play()
         {
             if (leaving) return;
-            if (CreatureStore.Count > 0) leaveScene = SceneNames.Mesa;
+            DecorationDraft.Active = false;
+            if (CreatureStore.Count > 0 || DecorationStore.Count > 0) leaveScene = SceneNames.Mesa;
             else { ShapeStore.Clear(); leaveScene = SceneNames.Recorte; }
             leaving = true;
             leaveT = 0f;

@@ -1570,6 +1570,176 @@ namespace CardboardPets.EditorTools
                 AccessoryStore.Restore(new List<AccessoryData>());
             }
 
+            // Decoraciones: media silueta reflejada y dos láminas ranuradas en cruz
+            {
+                // Media figura a pulso: de abajo (casi sobre el eje) a arriba, con temblor.
+                var stroke = new List<Vector2>();
+                var corners = new[] { new Vector2(0.4f, 0f), new Vector2(0.7f, 2f), new Vector2(2.5f, 2.4f), new Vector2(1.6f, 4.5f), new Vector2(0.5f, 6f) };
+                for (int i = 0; i + 1 < corners.Length; i++)
+                    for (int k = 0; k < 20; k++)
+                        stroke.Add(Vector2.Lerp(corners[i], corners[i + 1], k / 20f) + new Vector2(0.015f * Mathf.Sin(k * 1.7f), 0f));
+                stroke.Add(corners[corners.Length - 1]);
+
+                bool ok = SymmetricShape.TryHalf(stroke, 0.3f, 0.2f, 0.03f, 0.3f, out var half, out string err);
+                Check("decoración: cierra la media silueta", ok, err);
+                if (ok)
+                {
+                    bool ends = half[0].x == 0f && half[half.Count - 1].x == 0f && half[0].y < half[half.Count - 1].y;
+                    bool inner = true;
+                    for (int i = 1; i + 1 < half.Count; i++) inner &= half[i].x >= 0.3f - 1e-4f && half[i].y >= 0.2f - 1e-4f;
+                    Check("decoración: puntas sobre el eje, sin cruzarlo y con el pie plano", ends && inner);
+
+                    var full = SymmetricShape.Full(half);
+                    float fullArea = PolygonUtils.SignedArea(full);
+                    Check("decoración: la silueta entera es simple, antihoraria y el doble de la media",
+                          PolygonUtils.IsSimple(full) && Mathf.Abs(fullArea - 2f * PolygonUtils.SignedArea(half)) < 0.01f, $"({fullArea:0.00})");
+
+                    var reversed = new List<Vector2>(stroke);
+                    reversed.Reverse();
+                    bool okR = SymmetricShape.TryHalf(reversed, 0.3f, 0.2f, 0.03f, 0.3f, out var halfR, out _);
+                    Check("decoración: dibujarla de arriba hacia abajo da lo mismo",
+                          okR && Mathf.Abs(PolygonUtils.SignedArea(SymmetricShape.Full(halfR)) - fullArea) < 0.15f);
+
+                    var data = DecorationStore.FromHalf(half);
+                    var shape = SymmetricShape.Full(data.Half);
+                    Rect b = PolygonUtils.Bounds(shape);
+                    Check("decoración: queda del tamaño de la mesa, centrada y apoyada",
+                          Mathf.Abs(Mathf.Max(b.width, b.height) - DecorationStore.StandardSize) < 1e-2f && Mathf.Abs(b.yMin) < 1e-3f && Mathf.Abs(b.center.x) < 1e-3f);
+
+                    for (int part = 0; part < 2; part++)
+                    {
+                        var slot = SymmetricShape.Slotted(data.Half, part == 0, data.Thickness);
+                        var tris = PolygonUtils.Triangulate(slot);
+                        float area = 0f;
+                        for (int t = 0; t < tris.Length; t += 3)
+                            area += PolygonUtils.Cross(slot[tris[t + 1]] - slot[tris[t]], slot[tris[t + 2]] - slot[tris[t]]) * 0.5f;
+                        float removed = PolygonUtils.SignedArea(shape) - PolygonUtils.SignedArea(slot);
+                        float expected = data.Thickness * b.height * 0.5f;
+                        Check($"decoración: lámina {part + 1} con su ranura (simple, triangulable y del ancho del cartón)",
+                              PolygonUtils.IsSimple(slot) && Mathf.Abs(area - PolygonUtils.SignedArea(slot)) < 0.01f && Mathf.Abs(removed - expected) < expected * 0.25f,
+                              $"(quitado={removed:0.00}, esperado={expected:0.00})");
+                    }
+                    // La ranura de una está arriba y la de la otra abajo: se encastran sin pisarse.
+                    var topSlot = SymmetricShape.Slotted(data.Half, true, data.Thickness);
+                    var bottomSlot = SymmetricShape.Slotted(data.Half, false, data.Thickness);
+                    var high = new Vector2(0f, b.height * 0.75f);
+                    var low = new Vector2(0f, b.height * 0.25f);
+                    Check("decoración: las ranuras se complementan",
+                          PolygonUtils.DistanceToPolygon(topSlot, high) > 0f && PolygonUtils.DistanceToPolygon(topSlot, low) == 0f &&
+                          PolygonUtils.DistanceToPolygon(bottomSlot, low) > 0f && PolygonUtils.DistanceToPolygon(bottomSlot, high) == 0f);
+
+                    var f = new CutFollower(half, true);
+                    f.Begin(half[0]);
+                    for (int i = 0; i + 1 < half.Count; i++)
+                        for (int k = 0; k <= 30; k++) f.Step(Vector2.Lerp(half[i], half[i + 1], k / 30f), 1f, 1f / 60f, 25f);
+                    for (int k = 0; k < 30; k++) f.Step(half[half.Count - 1], 1f, 1f / 60f, 25f);
+                    Check("decoración: el cúter corta la línea abierta de una punta a la otra", f.ReachedEnd(0.5f) && f.End == half[half.Count - 1],
+                          $"(falta={f.Remaining:0.00} de {f.Length:0.00})");
+
+                    DecorationStore.Clear();
+                    data.HasPosition = true;
+                    data.Position = new Vector3(2f, 0f, -1f);
+                    data.Yaw = 45f;
+                    DecorationStore.Add(data);
+                    string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "scrap_deco_" + System.Guid.NewGuid().ToString("N"));
+                    try
+                    {
+                        SaveSystem.SaveTo(dir);
+                        DecorationStore.Clear();
+                        SaveSystem.LoadFrom(dir);
+                        var back = DecorationStore.Count == 1 ? DecorationStore.All[0] : null;
+                        Check("decoración: se guarda y se carga con su forma, lugar y giro",
+                              back != null && back.Half.Length == data.Half.Length && back.HasPosition && back.Position.x == 2f && Mathf.Abs(back.Yaw - 45f) < 1e-3f);
+                    }
+                    finally { try { System.IO.Directory.Delete(dir, true); } catch { } }
+                    DecorationStore.Clear();
+
+                    // Pintura: de recién cortada a la mesa, guardada y repintada.
+                    DecorationDraft.SetCut(half, 1f);
+                    Check("decoración: recién cortada queda en borrador, fuera de la mesa", DecorationDraft.IsNew && DecorationStore.Count == 0 && !ActiveWork.IsDecoration);
+                    DecorationDraft.Painting = true;
+                    Check("decoración: la pantalla de pintura trabaja con su contorno entero",
+                          ActiveWork.IsDecoration && ActiveWork.HasShape && ActiveWork.Shape.Count == DecorationDraft.Piece.Half.Length * 2 - 2);
+
+                    var layer = new Color32[64 * 64];
+                    for (int i = 0; i < 200; i++) layer[i] = new Color32(200, 30, 30, 255);
+                    var drawn = new Texture2D(64, 64, TextureFormat.RGBA32, false);
+                    ActiveWork.SavePaint(layer, 64, drawn);
+                    var painted = DecorationDraft.Piece;
+                    DecorationDraft.Finish();
+                    Check("decoración: al confirmar llega a la mesa con su pintura",
+                          DecorationStore.Count == 1 && painted.Face != null && painted.Face != drawn && painted.PaintLayer != null && painted.PaintLayerSize == 64);
+
+                    string paintDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "scrap_decop_" + System.Guid.NewGuid().ToString("N"));
+                    try
+                    {
+                        SaveSystem.SaveTo(paintDir);
+                        SaveSystem.LoadFrom(paintDir);
+                        var back = DecorationStore.Count == 1 ? DecorationStore.All[0] : null;
+                        var backLayer = back != null ? back.LoadLayer(out int backSize) : null;
+                        Check("decoración: la pintura se guarda y se carga", back != null && back.Face != null && backLayer != null && backLayer[0].r == 200);
+
+                        if (back != null)
+                        {
+                            DecorationDraft.BeginRepaint(back);
+                            bool resumed = !DecorationDraft.IsNew && ActiveWork.IsDecoration && ActiveWork.PaintLayer != null && ActiveWork.PaintSize == 64;
+                            var before = back.Face;
+                            DecorationDraft.Clear();                              // cancelar
+                            Check("decoración: repintar retoma la capa y cancelar no la toca", resumed && back.Face == before && back.LoadLayer(out _) != null);
+
+                            DecorationDraft.BeginRepaint(back);
+                            var blank = new Texture2D(64, 64, TextureFormat.RGBA32, false);
+                            ActiveWork.SavePaint(new Color32[64 * 64], 64, blank);
+                            DecorationDraft.Finish();
+                            Check("decoración: borrar toda la pintura la deja en cartón liso",
+                                  DecorationStore.Count == 1 && back.Face == null && back.LoadLayer(out _) == null);
+                            Object.DestroyImmediate(blank);
+                        }
+                    }
+                    finally { try { System.IO.Directory.Delete(paintDir, true); } catch { } }
+                    Object.DestroyImmediate(drawn);
+                    DecorationStore.Clear();
+
+                    // Las dos láminas llevan la textura en el mismo sitio (si no, la ranura la correría).
+                    {
+                        var holder = new GameObject("TestPaintedDecoration");
+                        var mat = CardboardTextures.LitMaterial(null);
+                        var view = DecorationView.Build(data, holder.transform, mat, mat, 0);
+                        Rect area = PolygonUtils.Bounds(SymmetricShape.Full(data.Half));
+                        float scaleUv = 1f / Mathf.Max(area.width, area.height);
+                        bool same = true;
+                        foreach (var mf in view.GetComponentsInChildren<MeshFilter>())
+                        {
+                            var v = mf.sharedMesh.vertices;
+                            var uv = mf.sharedMesh.uv;
+                            foreach (int i in mf.sharedMesh.GetIndices(0))
+                                same &= Vector2.Distance(uv[i], new Vector2(v[i].x - area.xMin, v[i].y - area.yMin) * scaleUv) < 1e-4f;
+                        }
+                        Check("decoración: la pintura cae igual en las dos láminas", same);
+                        Object.DestroyImmediate(holder);
+                    }
+
+                    var root = new GameObject("TestDecorationRoot");
+                    var go = new GameObject("TestDecoration");
+                    go.transform.SetParent(root.transform, false);
+                    var actor = go.AddComponent<DecorationActor>();
+                    var plain = CardboardTextures.LitMaterial(null);
+                    data.Yaw = 0f;
+                    actor.Init(data, 2f, 0.5f, plain, plain, false);
+                    var second = go.transform.Find("Decoration/Part1");
+                    Check("decoración: dos láminas a 90° con colisión",
+                          go.GetComponentsInChildren<MeshCollider>().Length == 2 && second != null && Mathf.Abs(second.localEulerAngles.y - 90f) < 0.1f && !actor.Assembling);
+                    actor.Footprint(0, out Vector2 a0, out Vector2 a1);
+                    actor.Footprint(1, out Vector2 c0, out Vector2 c1);
+                    Check("decoración: su huella en la mesa es una cruz", DecorationActor.SegmentDistance(a0, a1, c0, c1) == 0f && Vector2.Distance(a0, a1) > 0.2f);
+                    Object.DestroyImmediate(root);
+                }
+
+                var flat = new List<Vector2>();
+                for (int i = 0; i <= 20; i++) flat.Add(new Vector2(0.5f + i * 0.2f, 1f));
+                Check("decoración: rechaza un trazo que no sube", !SymmetricShape.TryHalf(flat, 0.3f, 0.2f, 0.03f, 0.3f, out _, out _));
+            }
+
             sb.AppendLine(fails == 0 ? "RESULTADO: todo OK" : $"RESULTADO: {fails} FALLOS");
             Debug.Log(sb.ToString());
             if (Application.isBatchMode) EditorApplication.Exit(fails == 0 ? 0 : 1);
@@ -1638,6 +1808,7 @@ namespace CardboardPets.EditorTools
             public float CameraYaw => 0f;
             public Vector2 PickWanderTarget(CreatureActor who) =>
                 new Vector2(Random.Range(mat.xMin + 0.5f, mat.xMax - 0.5f), Random.Range(mat.yMin + 0.5f, mat.yMax - 0.5f));
+            public bool CanLeap(Vector2 from, Vector2 to, CreatureActor who) => true;
         }
 
         static List<Vector2> Star()

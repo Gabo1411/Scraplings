@@ -181,20 +181,22 @@ namespace CardboardPets.Core
         }
     }
 
-    /// <summary>La forma con la que se trabaja ahora: la criatura o, si hay uno en curso, el accesorio.</summary>
+    /// <summary>La forma con la que se trabaja ahora: la criatura o, si hay uno en curso, el accesorio o la decoración.</summary>
     public static class ActiveWork
     {
         public static bool IsAccessory => AccessoryDraft.Active;
-        public static bool HasShape => IsAccessory ? AccessoryDraft.HasShape : ShapeStore.HasShape;
-        public static List<Vector2> Shape => IsAccessory ? AccessoryDraft.Polygon : ShapeStore.Current;
-        public static bool HasPaint => IsAccessory ? AccessoryDraft.HasPaint : PaintStore.HasPaint;
-        public static Color32[] PaintLayer => IsAccessory ? AccessoryDraft.Layer : PaintStore.Layer;
-        public static int PaintSize => IsAccessory ? AccessoryDraft.Size : PaintStore.Size;
-        public static Texture2D PaintFinal => IsAccessory ? AccessoryDraft.Final : PaintStore.Final;
+        public static bool IsDecoration => !IsAccessory && DecorationDraft.Painting && DecorationDraft.Piece != null;
+        public static bool HasShape => IsDecoration || (IsAccessory ? AccessoryDraft.HasShape : ShapeStore.HasShape);
+        public static List<Vector2> Shape => IsDecoration ? DecorationDraft.Silhouette : IsAccessory ? AccessoryDraft.Polygon : ShapeStore.Current;
+        public static bool HasPaint => IsDecoration ? DecorationDraft.Final != null : IsAccessory ? AccessoryDraft.HasPaint : PaintStore.HasPaint;
+        public static Color32[] PaintLayer => IsDecoration ? DecorationDraft.Layer : IsAccessory ? AccessoryDraft.Layer : PaintStore.Layer;
+        public static int PaintSize => IsDecoration ? DecorationDraft.Size : IsAccessory ? AccessoryDraft.Size : PaintStore.Size;
+        public static Texture2D PaintFinal => IsDecoration ? DecorationDraft.Final : IsAccessory ? AccessoryDraft.Final : PaintStore.Final;
 
         public static void SavePaint(Color32[] layer, int size, Texture2D final)
         {
-            if (IsAccessory) AccessoryDraft.SavePaint(layer, size, final);
+            if (IsDecoration) DecorationDraft.SavePaint(layer, size, final);
+            else if (IsAccessory) AccessoryDraft.SavePaint(layer, size, final);
             else PaintStore.Save(layer, size, final);
         }
     }
@@ -303,7 +305,7 @@ namespace CardboardPets.Core
             go.transform.localRotation = p.Rotation;
             go.transform.localScale = p.Scale;
 
-            var mesh = CardboardMeshBuilder.Build(new List<Vector2>(p.Data.Polygon), p.Data.Thickness, 0.3f);
+            var mesh = CardboardMeshBuilder.Build(new List<Vector2>(p.Data.Polygon), p.Data.Thickness);
             go.AddComponent<MeshFilter>().sharedMesh = mesh;
             go.AddComponent<MeshRenderer>().sharedMaterials = new[] { FaceFor(p.Data), edge, plainFace };
             if (withCollider) go.AddComponent<MeshCollider>().sharedMesh = mesh;

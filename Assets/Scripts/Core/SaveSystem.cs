@@ -6,7 +6,7 @@ using UnityEngine;
 namespace CardboardPets.Core
 {
     /// <summary>
-    /// Guardado local: las criaturas de la mesa (forma, pintura, accesorios, nombre y posición) y la bandeja
+    /// Guardado local: las criaturas de la mesa (forma, pintura, accesorios, nombre y posición), las decoraciones y la bandeja
     /// de accesorios. Un JSON (game.json) más las texturas como PNG, en la carpeta de datos del juego.
     /// Se guarda solo (al llevar una criatura a la mesa, al guardar un accesorio, al tirar algo a la basura,
     /// cada cierto tiempo y al salir) y se carga solo al arrancar. Lo que está a medias en el taller no se guarda.
@@ -44,12 +44,24 @@ namespace CardboardPets.Core
             public List<PlacedRecord> accessories = new List<PlacedRecord>();
         }
 
+        [Serializable] class DecorationRecord
+        {
+            public string id;
+            public Vector2[] half;
+            public float thickness, yaw;
+            public bool hasPosition;
+            public Vector3 position;
+            public string face, layer;              // PNG de la pintura y de su capa ("" = cartón liso)
+            public int revision;
+        }
+
         [Serializable] class SaveFile
         {
             public int version = Version;
             public List<AccessoryRecord> accessories = new List<AccessoryRecord>();
             public List<CreatureRecord> creatures = new List<CreatureRecord>();
             public List<Color> recentColors = new List<Color>();
+            public List<DecorationRecord> decorations = new List<DecorationRecord>();
         }
 
         // ------------------------------------------------------------------ Arranque y guardado automático
@@ -104,12 +116,24 @@ namespace CardboardPets.Core
                         id = c.Id, name = c.Name, polygon = c.Polygon, thickness = c.Thickness,
                         hasPosition = c.HasPosition, position = c.Position, revision = c.Revision,
                         face = WriteTexture(dir, "cre_" + c.Id + rev, c.Face, used),
-                        layer = WriteLayer(dir, "crl_" + c.Id + rev, c, used),
+                        layer = WriteLayer(dir, "crl_" + c.Id + rev, c.PaintLayer, c.PaintLayerSize, c.LayerPath, used),
                     };
                     foreach (var p in c.Accessories)
                         if (p.Data != null)
                             rec.accessories.Add(new PlacedRecord { accessoryId = p.Data.Id, position = p.Position, rotation = p.Rotation, scale = p.Scale });
                     file.creatures.Add(rec);
+                }
+
+                foreach (var d in DecorationStore.All)
+                {
+                    string rev = d.Revision > 0 ? "_r" + d.Revision : "";
+                    file.decorations.Add(new DecorationRecord
+                    {
+                        id = d.Id, half = d.Half, thickness = d.Thickness, yaw = d.Yaw,
+                        hasPosition = d.HasPosition, position = d.Position, revision = d.Revision,
+                        face = WriteTexture(dir, "dec_" + d.Id + rev, d.Face, used),
+                        layer = d.Face != null ? WriteLayer(dir, "del_" + d.Id + rev, d.PaintLayer, d.PaintLayerSize, d.LayerPath, used) : "",
+                    });
                 }
 
                 // Escritura atómica: primero a un temporal y luego se reemplaza el archivo.
@@ -132,16 +156,16 @@ namespace CardboardPets.Core
             }
         }
 
-        /// <summary>Guarda la capa de pintura de la criatura (para poder editarla). "" si no tiene.</summary>
-        static string WriteLayer(string dir, string baseName, CreatureData c, HashSet<string> used)
+        /// <summary>Guarda la capa de pintura (para poder editarla después). "" si no tiene.</summary>
+        static string WriteLayer(string dir, string baseName, Color32[] layer, int size, string layerPath, HashSet<string> used)
         {
             string name = baseName + ".png", path = Path.Combine(dir, name);
-            if (c.PaintLayer != null)
+            if (layer != null)
             {
                 if (!File.Exists(path))
                 {
-                    var tex = new Texture2D(c.PaintLayerSize, c.PaintLayerSize, TextureFormat.RGBA32, false);
-                    tex.SetPixels32(c.PaintLayer);
+                    var tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
+                    tex.SetPixels32(layer);
                     File.WriteAllBytes(path, tex.EncodeToPNG());
                     if (Application.isPlaying) UnityEngine.Object.Destroy(tex); else UnityEngine.Object.DestroyImmediate(tex);
                 }
@@ -149,8 +173,8 @@ namespace CardboardPets.Core
             else if (!File.Exists(path))
             {
                 // Venía de otra carpeta (por ejemplo, una prueba): se copia si existe.
-                if (string.IsNullOrEmpty(c.LayerPath) || !File.Exists(c.LayerPath)) return "";
-                File.Copy(c.LayerPath, path, true);
+                if (string.IsNullOrEmpty(layerPath) || !File.Exists(layerPath)) return "";
+                File.Copy(layerPath, path, true);
             }
             used.Add(name);
             return name;
@@ -207,6 +231,17 @@ namespace CardboardPets.Core
                     creatures.Add(c);
                 }
                 CreatureStore.Restore(creatures);
+                var decorations = new List<DecorationData>();
+                foreach (var r in file.decorations ?? new List<DecorationRecord>())
+                    if (r.half != null && r.half.Length >= 3)
+                        decorations.Add(new DecorationData
+                        {
+                            Id = r.id, Half = r.half, Thickness = r.thickness, Yaw = r.yaw,
+                            HasPosition = r.hasPosition, Position = r.position, Revision = r.revision,
+                            Face = ReadTexture(dir, r.face),
+                            LayerPath = string.IsNullOrEmpty(r.layer) ? null : Path.Combine(dir, r.layer),
+                        });
+                DecorationStore.Restore(decorations);
                 ColorHistory.Restore(file.recentColors ?? new List<Color>());
                 LastSaved = File.GetLastWriteTime(path);
                 return true;

@@ -27,7 +27,17 @@ namespace CardboardPets.Painting
 
         // Mismo grosor relativo que el visor de extrusión (0.25 sobre una pieza de 3 unidades).
         // Un accesorio recuerda el grosor (relativo a su tamaño) elegido en la extrusión.
-        float Thickness => ActiveWork.IsAccessory ? AccessoryDraft.Thickness * creatureSize : ExtrusionDefaults.ThicknessFor(creatureSize);
+        float Thickness => decorationMode ? piece.Thickness * PieceScale
+                         : ActiveWork.IsAccessory ? AccessoryDraft.Thickness * creatureSize : ExtrusionDefaults.ThicknessFor(creatureSize);
+
+        // Pintando una decoración: una sola pintura para las dos láminas cruzadas, con espejo si se quiere.
+        bool decorationMode, decorationIsNew;
+        DecorationData piece;
+        bool mirror = true;
+        GameObject axisGuide, previewPiece;
+        LineRenderer mirrorRing;
+        float PieceScale => creatureSize / DecorationStore.StandardSize;           // de la mesa a esta escena
+        float AxisPx => sourceBounds.width * 0.5f * uvScale * canvas.Size;         // la línea del medio, en el lienzo
 
         static readonly string[] PresetNames = System.Array.FindAll(SampleShapes.Names, n => n != SampleShapes.Names[0]);
 
@@ -64,6 +74,8 @@ namespace CardboardPets.Painting
 
         void Awake()
         {
+            decorationMode = ActiveWork.IsDecoration;
+            if (decorationMode) { piece = DecorationDraft.Piece; decorationIsNew = DecorationDraft.IsNew; }
             AccessoryView.Flat = true;                       // aquí los accesorios se ven sin luces, igual que la pintura de la pieza
             cam = Camera.main;
             cam.orthographic = false;
@@ -113,6 +125,30 @@ namespace CardboardPets.Painting
 
             sampleIndex = ActiveWork.HasShape ? 0 : 3;
             LoadShape(sampleIndex);
+            if (decorationMode) BuildMirrorGuides();
+        }
+
+        /// <summary>La línea del medio (por ahí cruza la otra lámina) y el segundo aro del pincel.</summary>
+        void BuildMirrorGuides()
+        {
+            axisGuide = new GameObject("AxisGuide");
+            axisGuide.transform.SetParent(transform, false);
+            var ink = CardboardTextures.UnlitMaterial(Color.white);
+            const float dash = 0.12f, gap = 0.09f;
+            float z = -Thickness * 0.5f - 0.015f;
+            for (float y = sourceBounds.yMin; y < sourceBounds.yMax; y += dash + gap)
+            {
+                var line = new GameObject("Dash").AddComponent<LineRenderer>();
+                line.transform.SetParent(axisGuide.transform, false);
+                line.sharedMaterial = ink;
+                line.useWorldSpace = true;
+                line.positionCount = 2;
+                line.startWidth = line.endWidth = 0.018f;
+                line.startColor = line.endColor = new Color(0.22f, 0.12f, 0.05f, 0.5f);
+                line.SetPosition(0, new Vector3(sourceBounds.center.x, y, z));
+                line.SetPosition(1, new Vector3(sourceBounds.center.x, Mathf.Min(sourceBounds.yMax, y + dash), z));
+            }
+            mirrorRing = MakeRing();
         }
 
         /// <summary>
@@ -186,7 +222,7 @@ namespace CardboardPets.Painting
                 creature.AddComponent<MeshRenderer>();
             }
             if (mesh != null) Destroy(mesh);
-            mesh = CardboardMeshBuilder.Build(source, Thickness, 0.45f);
+            mesh = CardboardMeshBuilder.Build(source, Thickness);
             creature.GetComponent<MeshFilter>().sharedMesh = mesh;
 
             // Lienzo: retoma la pintura previa solo para la pieza del taller.
@@ -207,7 +243,7 @@ namespace CardboardPets.Painting
 
         void RecreateAccessories()
         {
-            if (ActiveWork.IsAccessory) return;               // fabricando un accesorio: no hay accesorios pegados que mostrar
+            if (ActiveWork.IsAccessory || decorationMode) return;     // fabricando un accesorio o una decoración: sin accesorios pegados
             if (accessories != null) accessories.Dispose();
             accessories = new AccessoryEditor(cam, creature.transform, creatureSize, sourceBounds.height, Thickness);
             accessories.BeforeLeave = SaveToStore;
@@ -239,6 +275,7 @@ namespace CardboardPets.Painting
         {
             AccessoryView.Flat = false;                      // en la mesa y en las demás escenas, con las luces de la sala
             SaveToStore();
+            if (decorationMode) DecorationDraft.Painting = false;
             if (wheel != null) wheel.Destroy();
         }
 
@@ -357,13 +394,18 @@ namespace CardboardPets.Painting
         {
             bool erase = tool == Tool.Eraser;
             canvas.StampSegment(from, to, RadiusPx, Color, opacity, hardness, erase);
+            if (decorationMode && mirror)
+                canvas.StampSegment(Mirrored(from), Mirrored(to), RadiusPx, Color, opacity, hardness, erase);
         }
+
+        Vector2 Mirrored(Vector2 px) => new Vector2(2f * AxisPx - px.x, px.y);
 
         void HandleShortcuts()
         {
             if (Input.GetKeyDown(KeyCode.B)) tool = Tool.Brush;
             if (Input.GetKeyDown(KeyCode.E)) tool = Tool.Eraser;
             if (Input.GetKeyDown(KeyCode.I)) tool = Tool.Picker;
+            if (decorationMode && Input.GetKeyDown(KeyCode.M)) mirror = !mirror;
             if (Input.GetKeyDown(KeyCode.LeftBracket)) radiusWorld = Mathf.Max(0.02f, radiusWorld * 0.8f);
             if (Input.GetKeyDown(KeyCode.RightBracket)) radiusWorld = Mathf.Min(0.6f, radiusWorld * 1.25f);
             if (Input.GetKeyDown(KeyCode.F)) { yaw = 0f; pitch = 4f; dist = 9.5f; pan = Vector2.zero; }
@@ -404,6 +446,7 @@ namespace CardboardPets.Painting
         void UpdateRing(bool visible, Vector3 point)
         {
             cursorRing.enabled = visible;
+            if (mirrorRing != null) mirrorRing.enabled = visible && mirror && Mathf.Abs(point.x - sourceBounds.center.x) > 0.03f;
             if (!visible) return;
 
             Vector3 center = new Vector3(point.x, point.y, -Thickness * 0.5f - 0.02f);
@@ -415,6 +458,15 @@ namespace CardboardPets.Painting
             {
                 float a = i / 48f * Mathf.PI * 2f;
                 cursorRing.SetPosition(i, center + new Vector3(Mathf.Cos(a), Mathf.Sin(a), 0f) * radiusWorld);
+            }
+
+            if (mirrorRing == null) return;
+            ringColor.a = 0.4f;
+            mirrorRing.startColor = mirrorRing.endColor = ringColor;
+            for (int i = 0; i < 48; i++)
+            {
+                Vector3 p = cursorRing.GetPosition(i);
+                mirrorRing.SetPosition(i, new Vector3(2f * sourceBounds.center.x - p.x, p.y, p.z));
             }
         }
 
@@ -441,7 +493,7 @@ namespace CardboardPets.Painting
             float panelH = onAccessories ? 236f : Mathf.Min(660f, gs.y - 62f);
             panelRect = new Rect(10, 52, 330, panelH);
 
-            UiTheme.BeginPanel(ref panelRect, ActiveWork.IsAccessory ? "Accesorios · Pintura" : "Personalizar a tu criatura", 10f, 34f, 42f);
+            UiTheme.BeginPanel(ref panelRect, decorationMode ? "Decoración · Pintura" : ActiveWork.IsAccessory ? "Accesorios · Pintura" : "Personalizar a tu criatura", 10f, 34f, 42f);
             panelScroll = GUILayout.BeginScrollView(panelScroll);
 
             if (accessories != null)
@@ -481,6 +533,11 @@ namespace CardboardPets.Painting
 
         void DrawTopBar(Vector2 gs, bool onAccessories)
         {
+            if (decorationMode)
+            {
+                UiKit.ModeBanner(gs.x, decorationIsNew ? "Pintando una decoración" : "Repintando una decoración");
+                return;
+            }
             if (ActiveWork.IsAccessory)
             {
                 UiKit.ModeBanner(gs.x, AccessoryDraft.Editing != null ? "Repintando un accesorio" : "Haciendo un accesorio");
@@ -509,7 +566,9 @@ namespace CardboardPets.Painting
                     UiKit.Hint("<b>Clic</b> sobre la pintura para copiar su color");
                     break;
                 default:
-                    UiKit.Hint("<b>Clic</b> pintar · <b>Ctrl+clic</b> copiar color · <b>Clic der</b> orbitar · <b>Clic central</b> mover · <b>Rueda</b> zoom · <b>F</b> vista");
+                    UiKit.Hint(decorationMode
+                        ? "<b>Clic</b> pintar · <b>M</b> espejo · <b>Ctrl+clic</b> copiar color · <b>Clic der</b> orbitar · <b>Rueda</b> zoom · <b>F</b> vista"
+                        : "<b>Clic</b> pintar · <b>Ctrl+clic</b> copiar color · <b>Clic der</b> orbitar · <b>Clic central</b> mover · <b>Rueda</b> zoom · <b>F</b> vista");
                     break;
             }
         }
@@ -529,6 +588,13 @@ namespace CardboardPets.Painting
             if (UiKit.IconButtonLayout(UiIcon.Trash, false, "Borrar toda la pintura", null, 44f))
                 UiKit.Confirm("Borrar toda la pintura", "Se quita toda la pintura de esta pieza (puedes deshacerlo con Ctrl+Z).", "Borrar", () => { canvas.FillAll(Color, 1f, true); UiKit.Toast("Pintura borrada"); });
             GUILayout.EndHorizontal();
+
+            if (decorationMode)
+            {
+                mirror = GUILayout.Toggle(mirror, mirror ? "Espejo: sí  (M)" : "Espejo: no  (M)", GUI.skin.button, GUILayout.Height(28));
+                if (GUILayoutUtility.GetLastRect().Contains(Event.current.mousePosition))
+                    UiKit.Hint("Con el <b>espejo</b>, lo que pintas de un lado sale igual del otro");
+            }
 
             GUILayout.Space(2);
             // Rueda de color con los últimos colores usados al lado.
@@ -569,7 +635,7 @@ namespace CardboardPets.Painting
             DrawBrushPreview();
             GUILayout.EndHorizontal();
 
-            if (!ActiveWork.HasShape || sampleIndex != 0)
+            if (!decorationMode && (!ActiveWork.HasShape || sampleIndex != 0))
             {
                 GUILayout.Space(4);
                 GUILayout.Label("Silueta de prueba", UiTheme.Heading);
@@ -619,6 +685,12 @@ namespace CardboardPets.Painting
 
         void DrawFooter()
         {
+            if (decorationMode)
+            {
+                if (GUILayout.Button(decorationIsNew ? "Siguiente  ▶" : "Guardar cambios  ▶", GUILayout.Height(34))) StartPreview();
+                if (GUILayout.Button(decorationIsNew ? "◀  Volver" : "◀  Cancelar y volver a la mesa")) LeaveDecorationPaint();
+                return;
+            }
             if (ActiveWork.IsAccessory)
             {
                 // Fabricando un accesorio: se le pone nombre y se guarda en la bandeja.
@@ -655,6 +727,23 @@ namespace CardboardPets.Painting
         bool focusName;
 
         string accessoryName = "";
+
+        /// <summary>Volver: al taller (si es nueva; la pintura se conserva) o a la mesa sin cambiarla.</summary>
+        void LeaveDecorationPaint()
+        {
+            if (decorationIsNew) SaveToStore();
+            skipSaveOnLeave = true;
+            if (decorationIsNew)
+            {
+                DecorationDraft.Painting = false;
+                SceneManager.LoadScene(SceneNames.Recorte);
+            }
+            else
+            {
+                DecorationDraft.Clear();
+                SceneManager.LoadScene(SceneNames.Mesa);
+            }
+        }
 
         /// <summary>Desde la bandeja: repintar un accesorio que ya existe (abre la misma pantalla que para uno nuevo).</summary>
         void BeginEditAccessory(AccessoryData d)
@@ -694,8 +783,8 @@ namespace CardboardPets.Painting
             if (strokeOpen) { canvas.EndStroke(); strokeOpen = false; }
             holding = false;
             cursorRing.enabled = false;
-            accessories.SyncAll();
-            accessories.Exit();
+            accessories?.SyncAll();
+            accessories?.Exit();
             previewing = true;
             previewT = 0f;
             // El campo de nombre empieza vacío (al editar, con el nombre que ya tenía, salvo el genérico).
@@ -704,6 +793,7 @@ namespace CardboardPets.Painting
             if (previewShadow == null) previewShadow = BlobShadow.Create("PreviewShadow");
             previewShadow.SetActive(true);
             canvas.Apply();
+            if (decorationMode) { ShowAssembled(); return; }
 
             // La vista previa gira en el aire con luces: ahí la cara sí recibe luz, como en la mesa.
             if (litPaintMat == null) litPaintMat = CardboardTextures.PaintedMaterial(canvas.Texture);
@@ -711,9 +801,26 @@ namespace CardboardPets.Painting
             creature.GetComponent<MeshRenderer>().sharedMaterials = new[] { litPaintMat, edgeMat, plainMat };
         }
 
+        /// <summary>La vista previa de una decoración: las dos láminas ya cruzadas, con la pintura puesta.</summary>
+        void ShowAssembled()
+        {
+            creature.SetActive(false);
+            axisGuide.SetActive(false);
+            mirrorRing.enabled = false;
+            var data = new DecorationData { Half = piece.Half, Thickness = piece.Thickness, Face = canvas.Texture };
+            previewPiece = DecorationView.Build(data, null, edgeMat, plainMat, 0);
+            previewPiece.transform.localScale = Vector3.one * PieceScale;
+        }
+
         void EndPreview()
         {
             previewing = false;
+            if (decorationMode)
+            {
+                Destroy(previewPiece);
+                creature.SetActive(true);
+                axisGuide.SetActive(true);
+            }
             creature.GetComponent<MeshRenderer>().sharedMaterials = new[] { paintMat, edgeMat, plainMat };      // de nuevo sin luces para seguir pintando
             creature.transform.SetPositionAndRotation(Vector3.zero, Quaternion.identity);
             if (previewShadow != null) previewShadow.SetActive(false);
@@ -722,6 +829,7 @@ namespace CardboardPets.Painting
         void UpdatePreview()
         {
             previewT += Time.deltaTime;
+            if (decorationMode) { UpdateDecorationPreview(); return; }
             float lift = 0.9f + 0.18f * Mathf.Sin(previewT * 1.6f);
             creature.transform.SetPositionAndRotation(new Vector3(0f, lift, 0f), Quaternion.Euler(0f, previewT * 40f, 0f));
 
@@ -734,20 +842,35 @@ namespace CardboardPets.Painting
                              creatureSize * 0.42f * Mathf.Lerp(1.05f, 0.9f, k), Mathf.Lerp(0.42f, 0.3f, k));
         }
 
+        void UpdateDecorationPreview()
+        {
+            float lift = 0.35f + 0.1f * Mathf.Sin(previewT * 1.6f);
+            previewPiece.transform.SetPositionAndRotation(new Vector3(0f, lift, 0f), Quaternion.Euler(0f, 30f + previewT * 40f, 0f));
+
+            Vector3 target = new Vector3(0f, 0.35f + sourceBounds.height * 0.45f, 0f);
+            Quaternion rot = Quaternion.Euler(12f, 0f, 0f);
+            cam.transform.SetPositionAndRotation(target - rot * Vector3.forward * (creatureSize * 3f), rot);
+            BlobShadow.Place(previewShadow, new Vector3(0f, 0.01f, 0f), sourceBounds.width * 0.48f, 0.36f);
+        }
+
         void DrawPreviewUI(float s)
         {
             panelRect = Rect.zero;
             float w = Screen.width / s, h = Screen.height / s;
 
-            GUI.Label(new Rect(0, 18, w, 40), "Vista previa de tu criatura", UiTheme.Title);
+            GUI.Label(new Rect(0, 18, w, 40), decorationMode ? "Vista previa de tu decoración" : "Vista previa de tu criatura", UiTheme.Title);
 
-            // Nombre de la criatura (aparecerá sobre ella en la mesa)
-            GUI.Label(new Rect(w * 0.5f - 160, h - 108, 320, 22), "Nombre de tu criatura (opcional)", UiTheme.Centered);
-            creatureName = UiTheme.NameField(new Rect(w * 0.5f - 150, h - 82, 300, 34), creatureName, "Ponle un nombre…", 20, "creatureName");
-            if (focusName && Event.current.type == EventType.Repaint) { GUI.FocusControl("creatureName"); focusName = false; }
+            if (!decorationMode)
+            {
+                // Nombre de la criatura (aparecerá sobre ella en la mesa)
+                GUI.Label(new Rect(w * 0.5f - 160, h - 108, 320, 22), "Nombre de tu criatura (opcional)", UiTheme.Centered);
+                creatureName = UiTheme.NameField(new Rect(w * 0.5f - 150, h - 82, 300, 34), creatureName, "Ponle un nombre…", 20, "creatureName");
+                if (focusName && Event.current.type == EventType.Repaint) { GUI.FocusControl("creatureName"); focusName = false; }
+            }
 
+            bool back = decorationMode ? !decorationIsNew : EditSession.Active;
             if (GUI.Button(new Rect(20, h - 70, 210, 48), "◀  Volver")) EndPreview();
-            if (GUI.Button(new Rect(w - 250, h - 70, 230, 48), EditSession.Active ? "Devolver a la mesa  ▶" : "Llevar a la mesa  ▶")) BringToTable();
+            if (GUI.Button(new Rect(w - 250, h - 70, 230, 48), back ? "Devolver a la mesa  ▶" : "Llevar a la mesa  ▶")) BringToTable();
         }
 
         /// <summary>Descarta los cambios de la criatura que se estaba editando y vuelve a la mesa.</summary>
@@ -773,6 +896,15 @@ namespace CardboardPets.Painting
 
         void BringToTable()
         {
+            if (decorationMode)
+            {
+                SaveToStore();
+                skipSaveOnLeave = true;                          // la pintura ya queda en la decoración
+                DecorationDraft.Finish();
+                SaveSystem.Save();
+                SceneManager.LoadScene(SceneNames.Mesa);
+                return;
+            }
             if (EditSession.Active) { ApplyEdit(); return; }
 
             var normalized = PolygonUtils.NormalizeToBase(source, CreatureStore.StandardSize);

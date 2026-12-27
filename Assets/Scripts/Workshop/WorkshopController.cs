@@ -8,8 +8,9 @@ namespace CardboardPets.Workshop
     /// <summary>
     /// Prototipo 1 — Dibujar un contorno y recortarlo siguiendo la línea con unas tijeras.
     /// Flujo: Dibujar -> Cortar -> Listo. Al terminar el polígono limpio queda en ShapeStore.
+    /// Con DecorationDraft.Active se dibuja y se corta solo media silueta, y el resto sale reflejado.
     /// </summary>
-    public class WorkshopController : MonoBehaviour
+    public partial class WorkshopController : MonoBehaviour
     {
         enum State { Draw, Cut, Done }
 
@@ -120,9 +121,11 @@ namespace CardboardPets.Workshop
             startDot.positionCount = 2;
             startDot.enabled = false;
 
-            // Si volvemos desde otra escena con una figura ya recortada, se muestra de nuevo lista.
+            decorationMode = !accessoryMode && DecorationDraft.Active;
+            if (decorationMode) BuildSymmetryGuides();
+
             // Si volvemos desde otra escena con el recorte ya hecho (criatura o accesorio en curso), se muestra de nuevo.
-            bool hasCut = accessoryMode ? AccessoryDraft.Active && AccessoryDraft.HasShape : ShapeStore.HasShape;
+            bool hasCut = accessoryMode ? AccessoryDraft.Active && AccessoryDraft.HasShape : !decorationMode && ShapeStore.HasShape;
             if (hasCut)
             {
                 cutPolygon = new List<Vector2>(accessoryMode ? AccessoryDraft.Polygon : ShapeStore.Current);
@@ -130,6 +133,7 @@ namespace CardboardPets.Workshop
                 precision = -1f;
                 state = State.Done;
             }
+            if (decorationMode && DecorationDraft.CutHalf != null) ShowDecorationCut();     // volviendo de pintarla
         }
 
         void BuildSheet(Texture faceTexture)
@@ -221,6 +225,7 @@ namespace CardboardPets.Workshop
             trailFiber.positionCount = trailCore.positionCount = n;
             trailFiber.SetPositions(pts);
             trailCore.SetPositions(pts);
+            if (decorationMode) SyncMirrorTrail(pts);
         }
 
         void AnimatePiece()
@@ -303,14 +308,15 @@ namespace CardboardPets.Workshop
                 undoneStroke = null;                    // un trazo nuevo reemplaza lo que se podía rehacer
                 stroke.Clear();
                 stroke.Add(m);
+                if (decorationMode) StartHalfStroke(m);
                 message = "";
                 RefreshStrokeLine(false);
             }
             else if (drawing && Input.GetMouseButton(0))
             {
-                if (Vector2.Distance(stroke[stroke.Count - 1], m) >= strokeSpacing)
+                if (Vector2.Distance(decorationMode ? rawStroke[rawStroke.Count - 1] : stroke[stroke.Count - 1], m) >= strokeSpacing)
                 {
-                    stroke.Add(m);
+                    if (decorationMode) AddHalfPoint(m); else stroke.Add(m);
                     RefreshStrokeLine(false);
                 }
             }
@@ -326,6 +332,7 @@ namespace CardboardPets.Workshop
                     RefreshStrokeLine(false);
                     return;
                 }
+                if (decorationMode && !CloseHalf()) return;
                 BeginCut();
             }
         }
@@ -352,14 +359,15 @@ namespace CardboardPets.Workshop
             strokeLine.positionCount = stroke.Count;
             for (int i = 0; i < stroke.Count; i++)
                 strokeLine.SetPosition(i, new Vector3(stroke[i].x, stroke[i].y, -0.3f));
+            if (decorationMode) RefreshMirrorStroke();
         }
 
         void BeginCut()
         {
             contour = new List<Vector2>(stroke);
-            follower = new CutFollower(contour);
+            follower = new CutFollower(contour, decorationMode);
             contourLength = follower.Length;
-            RefreshStrokeLine(true);
+            RefreshStrokeLine(!decorationMode);
             ClearTrail();
             trailLine.positionCount = 0;
             cutDistance = 0f;
@@ -433,7 +441,7 @@ namespace CardboardPets.Workshop
                 cutting = false;
                 // Soltar casi al final también cierra la forma (así no hay que clavar el último milímetro).
                 if (follower.Remaining <= Mathf.Max(closeRadius * 1.2f, 0.04f * contourLength) &&
-                    Vector2.Distance(bladePos, contour[0]) <= closeRadius * 1.6f)
+                    Vector2.Distance(bladePos, follower.End) <= closeRadius * 1.6f)
                     FinishCut(trail);
             }
             if (!cutting) bladeMoved = 0f;
@@ -508,29 +516,36 @@ namespace CardboardPets.Workshop
 
         void FinishCut(IList<Vector2> raw)
         {
-            if (!PolygonUtils.TryClean(raw, cleanEpsilon, minArea, out List<Vector2> poly, out string error))
+            List<Vector2> poly;
+            string error;
+            bool ok = decorationMode ? TryMirrorCut(raw, out poly, out error)
+                                     : PolygonUtils.TryClean(raw, cleanEpsilon, minArea, out poly, out error);
+            if (!ok)
             {
                 message = "Corte inválido: " + error + " Probá de nuevo.";
                 ClearTrail();
                 trailLine.positionCount = 0;
                 cutDistance = 0f;
-                follower = new CutFollower(contour);
+                follower = new CutFollower(contour, decorationMode);
                 return;
             }
 
-            // Precisión: desviación media de lo cortado respecto a lo dibujado.
+            // Precisión: desviación media de lo cortado respecto a lo dibujado (en una decoración, solo la mitad cortada).
+            var measured = decorationMode ? CutHalfOnSheet() : poly;
             float sum = 0f;
-            foreach (var p in poly)
+            foreach (var p in measured)
             {
                 PolygonUtils.ClosestPointOnClosed(contour, p, out float d);
                 sum += d;
             }
-            float mean = sum / poly.Count;
+            float mean = sum / measured.Count;
             precision = Mathf.Clamp01(1f - mean / 0.3f) * 100f;
 
             cutPolygon = poly;
-            if (!accessoryMode) ShapeStore.Set(poly);
+            if (!accessoryMode && !decorationMode) ShapeStore.Set(poly);
+            if (decorationMode) DecorationDraft.SetCut(cutHalf, side);
             SpawnPiece(poly);
+            ShowGuides(false);
             state = State.Done;
             message = "";
         }
@@ -549,7 +564,7 @@ namespace CardboardPets.Workshop
 
             pieceObj = new GameObject("CutPiece");
             pieceObj.AddComponent<MeshFilter>().sharedMesh =
-                CardboardMeshBuilder.Build(poly, pieceThickness, 0.4f);
+                CardboardMeshBuilder.Build(poly, pieceThickness);
             pieceObj.AddComponent<MeshRenderer>().sharedMaterials = new[] { cardboardFace, cardboardEdge, cardboardFace };
             pieceT = animate ? 0f : 1f;
             AnimatePiece();
@@ -564,6 +579,7 @@ namespace CardboardPets.Workshop
         void Discard()
         {
             DestroyPiece();
+            ShowGuides(true);
             undoneStroke = null;
             stroke.Clear();
             ClearTrail();
@@ -576,7 +592,9 @@ namespace CardboardPets.Workshop
             trailLine.positionCount = 0;
             state = State.Draw;
             message = "Cartón descartado. Podés dibujar de nuevo.";
-            if (accessoryMode) AccessoryDraft.Clear(); else ShapeStore.Clear();
+            if (accessoryMode) AccessoryDraft.Clear();
+            else if (decorationMode) { DecorationDraft.Clear(); DecorationDraft.Active = true; }
+            else ShapeStore.Clear();
         }
 
         // ------------------------------------------------------------------ UI (IMGUI)
@@ -606,16 +624,18 @@ namespace CardboardPets.Workshop
             // Los mensajes de la lógica salen como avisos breves.
             if (!string.IsNullOrEmpty(message) && Event.current.type == EventType.Layout) { UiKit.Toast(message); message = ""; }
 
-            panelRect = new Rect(10, 52, 320, state == State.Draw ? 252 : 236);
-            UiTheme.BeginPanel(ref panelRect, accessoryMode ? "Accesorios · Recorta una pieza" : "Crear · Dibujo y recorte");
+            panelRect = new Rect(10, 52, 320, state == State.Draw ? (decorationMode ? 270 : 252) : decorationMode && state == State.Done ? 292 : 236);
+            UiTheme.BeginPanel(ref panelRect, accessoryMode ? "Accesorios · Recorta una pieza" : decorationMode ? "Decoración · Media silueta" : "Crear · Dibujo y recorte");
 
             switch (state)
             {
                 case State.Draw:
                     GUILayout.Label("Elige una forma para recortar", UiTheme.Heading);
-                    int pick = GUILayout.SelectionGrid(-1, PresetNames, 3);
-                    if (pick >= 0) UsePreset(pick + 1);
-                    UiKit.Hint(accessoryMode
+                    int pick = GUILayout.SelectionGrid(-1, decorationMode ? HalfPresetNames : PresetNames, 3);
+                    if (pick >= 0) { if (decorationMode) UseHalfPreset(pick); else UsePreset(pick + 1); }
+                    UiKit.Hint(decorationMode
+                        ? "<b>Mantén el clic</b> y dibuja media figura, de abajo hacia arriba, a un lado de la línea del medio"
+                        : accessoryMode
                         ? "<b>Mantén el clic</b> y dibuja el contorno del accesorio, o elige una forma del panel"
                         : "<b>Mantén el clic</b> y dibuja el contorno de tu criatura, o elige una forma del panel");
                     break;
@@ -623,12 +643,15 @@ namespace CardboardPets.Workshop
                     GUILayout.Label("Recorte", UiTheme.Heading);
                     float progress = Mathf.Clamp01(follower != null ? 1f - follower.Remaining / Mathf.Max(contourLength, 0.01f) : 0f);
                     ProgressBar(progress);
-                    UiKit.Hint("<b>Clic</b> dentro del círculo amarillo y arrastra el cúter por la línea hasta cerrar la forma · puedes soltar y seguir desde donde quedaste");
+                    UiKit.Hint(decorationMode
+                        ? "<b>Clic</b> dentro del círculo amarillo y corta tu mitad hasta arriba: la otra se corta sola"
+                        : "<b>Clic</b> dentro del círculo amarillo y arrastra el cúter por la línea hasta cerrar la forma · puedes soltar y seguir desde donde quedaste");
                     break;
                 case State.Done:
                     GUILayout.Label(accessoryMode ? "¡Pieza lista!" : "¡Recorte listo!", UiTheme.Heading);
                     if (precision >= 0f) GUILayout.Label($"Precisión del corte: {precision:0}%");
-                    UiKit.Hint("Todo listo · sigue con <b>Siguiente</b>");
+                    if (decorationMode) GUILayout.Label("Salen dos láminas iguales que se encastran en cruz.", RichLabel());
+                    UiKit.Hint(decorationMode ? "Todo listo · <b>píntala</b> o llévala así a la mesa" : "Todo listo · sigue con <b>Siguiente</b>");
                     break;
             }
 
@@ -649,11 +672,25 @@ namespace CardboardPets.Workshop
                 if (state == State.Done && GUILayout.Button("Siguiente  ▶", GUILayout.Height(34))) NextForAccessory();
                 if (GUILayout.Button("◀  Volver")) CancelAccessory();
             }
+            else if (decorationMode)
+            {
+                if (state == State.Done)
+                {
+                    if (GUILayout.Button("Pintar  ▶", GUILayout.Height(34))) PaintDecoration();
+                    if (GUILayout.Button(DecorationDraft.Final != null ? "Encastrar en la mesa  ▶" : "Encastrar sin pintar  ▶", GUILayout.Height(34))) DecorationToTable();
+                }
+                if (GUILayout.Button("◀  Volver a la mesa"))
+                {
+                    if (DecorationDraft.Final == null) LeaveDecoration();
+                    else UiKit.Confirm("Volver a la mesa", "La decoración que pintaste todavía no está en la mesa y se va a perder.", "Descartar", LeaveDecoration);
+                }
+            }
             else if (state == State.Done && GUILayout.Button("Siguiente  ▶", GUILayout.Height(34)))
                 SceneManager.LoadScene(SceneNames.Extrusion);
             GUILayout.EndArea();
 
             if (accessoryMode) UiKit.ModeBanner(gs.x, "Haciendo un accesorio");
+            else if (decorationMode) UiKit.ModeBanner(gs.x, "Haciendo una decoración");
             else
             {
                 int step = UiKit.Stepper(gs.x, UiKit.StepCreate);

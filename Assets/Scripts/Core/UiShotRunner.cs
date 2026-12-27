@@ -41,9 +41,12 @@ namespace CardboardPets.Core
                 int frames = parts.Length > 2 && int.TryParse(parts[2], out int f) ? f : 10;
                 string steps = parts.Length > 3 ? parts[3] : "";
 
-                Debug.Log("[UiShot] cargando " + scene);
-                SceneManager.LoadScene(scene);
-                for (int i = 0; i < 4; i++) yield return null;
+                if (scene != "-")                        // "-" = seguir en la escena en la que se quedó
+                {
+                    Debug.Log("[UiShot] cargando " + scene);
+                    SceneManager.LoadScene(scene);
+                    for (int i = 0; i < 4; i++) yield return null;
+                }
 
                 foreach (string step in steps.Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries))
                 {
@@ -258,6 +261,29 @@ namespace CardboardPets.Core
                 var fin = (Color32)ct.GetMethod("FinalAt").Invoke(canvas, new object[] { x, 550 });
                 Debug.Log($"[UiShot] x={x} capa=({lay.r},{lay.g},{lay.b},{lay.a}) final=({fin.r},{fin.g},{fin.b})");
             }
+        }
+
+        /// <summary>Pinta trazos de ejemplo sobre una decoración, por el camino del pincel (así se ve el espejo).</summary>
+        public static void PaintDecorationDemo()
+        {
+            var pc = UnityEngine.Object.FindFirstObjectByType(Type.GetType("CardboardPets.Painting.PaintController"));
+            var canvas = pc.GetType().GetField("canvas", Any).GetValue(pc);
+            var wheel = pc.GetType().GetField("wheel", Any).GetValue(pc);
+            var stamp = pc.GetType().GetMethod("DoStamp", Any);
+            var strokes = new[]
+            {
+                (new Color(0.16f, 0.50f, 0.24f), new Vector2(230f, 330f), new Vector2(512f, 250f)),
+                (new Color(0.85f, 0.16f, 0.14f), new Vector2(300f, 520f), new Vector2(420f, 500f)),
+                (new Color(0.97f, 0.80f, 0.20f), new Vector2(360f, 700f), new Vector2(362f, 702f)),
+            };
+            foreach (var (color, from, to) in strokes)
+            {
+                wheel.GetType().GetMethod("SetColor").Invoke(wheel, new object[] { color });
+                canvas.GetType().GetMethod("BeginStroke").Invoke(canvas, null);
+                stamp.Invoke(pc, new object[] { from, to });
+                canvas.GetType().GetMethod("EndStroke").Invoke(canvas, null);
+            }
+            canvas.GetType().GetMethod("Apply").Invoke(canvas, new object[] { true });
         }
 
         public static void ShowConfirm() =>

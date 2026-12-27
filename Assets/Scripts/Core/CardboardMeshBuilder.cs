@@ -11,14 +11,20 @@ namespace CardboardPets.Core
     /// </summary>
     public static class CardboardMeshBuilder
     {
-        public static Mesh Build(IList<Vector2> poly, float thickness, float edgeTileLength = 0.5f,
-                                 float smoothAngle = 50f)
+        /// <summary>Largo de una baldosa del canto (dos ondas), en grosores: así la onda guarda la proporción del cartón.</summary>
+        public const float EdgeTileInThicknesses = 2.4f;
+
+        /// <param name="edgeTileLength">0 = según el grosor.</param>
+        /// <param name="uvArea">El rectángulo que abarca la textura de las caras; vacío = los límites de la forma.</param>
+        public static Mesh Build(IList<Vector2> poly, float thickness, float edgeTileLength = 0f,
+                                 float smoothAngle = 50f, Rect uvArea = default)
         {
+            if (edgeTileLength <= 0f) edgeTileLength = Mathf.Max(thickness, 0.01f) * EdgeTileInThicknesses;
             int n = poly.Count;
             int[] tris = PolygonUtils.Triangulate(poly);
             float h = thickness * 0.5f;
 
-            Rect b = PolygonUtils.Bounds(poly);
+            Rect b = uvArea.width > 0f ? uvArea : PolygonUtils.Bounds(poly);
             float uvScale = 1f / Mathf.Max(b.width, b.height, 1e-4f);
 
             var verts = new List<Vector3>(n * 6);

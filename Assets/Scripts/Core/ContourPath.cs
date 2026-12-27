@@ -15,14 +15,16 @@ namespace CardboardPets.Core
 
         public float Length { get; }
         public int Count => pts.Count;
+        readonly int segments;                    // un contorno abierto no tiene el tramo del último punto al primero
 
-        public ContourPath(IList<Vector2> closedContour)
+        public ContourPath(IList<Vector2> contour, bool open = false)
         {
-            pts = closedContour;
+            pts = contour;
             int n = pts.Count;
-            cum = new float[n + 1];
-            for (int i = 0; i < n; i++) cum[i + 1] = cum[i] + Vector2.Distance(pts[i], pts[(i + 1) % n]);
-            Length = cum[n];
+            segments = open ? n - 1 : n;
+            cum = new float[segments + 1];
+            for (int i = 0; i < segments; i++) cum[i + 1] = cum[i] + Vector2.Distance(pts[i], pts[(i + 1) % n]);
+            Length = cum[segments];
         }
 
         /// <summary>Punto del contorno a la distancia s desde su inicio.</summary>
@@ -31,7 +33,7 @@ namespace CardboardPets.Core
             int n = pts.Count;
             s = Mathf.Clamp(s, 0f, Length);
             int i = 0;
-            while (i < n - 1 && cum[i + 1] < s) i++;
+            while (i < segments - 1 && cum[i + 1] < s) i++;
             float segLen = cum[i + 1] - cum[i];
             float t = segLen > 1e-6f ? (s - cum[i]) / segLen : 0f;
             return Vector2.Lerp(pts[i], pts[(i + 1) % n], t);
@@ -47,7 +49,7 @@ namespace CardboardPets.Core
             float lo = Mathf.Max(0f, s0 - back), hi = Mathf.Min(Length, s0 + ahead);
             float bestD = float.MaxValue, bestS = Mathf.Clamp(s0, 0f, Length);
             closest = PointAt(s0);
-            for (int i = 0; i < n; i++)
+            for (int i = 0; i < segments; i++)
             {
                 float a0 = cum[i], a1 = cum[i + 1];
                 if (a1 < lo || a0 > hi) continue;

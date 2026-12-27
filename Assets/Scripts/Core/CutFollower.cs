@@ -34,10 +34,23 @@ namespace CardboardPets.Core
         public Vector2 SmoothRaw => smoothRaw;
         public float Length => forward.Length;
         public Vector2 Start => forwardPts[0];
+        /// <summary>Dónde termina el corte: donde empezó o, si la línea es abierta, en su otra punta.</summary>
+        public Vector2 End => open ? forwardPts[forwardPts.Count - 1] : forwardPts[0];
+        readonly bool open;
 
-        public CutFollower(IList<Vector2> contour)
+        /// <param name="open">La línea no se cierra (la media silueta de una decoración): se corta de una punta a la otra.</param>
+        public CutFollower(IList<Vector2> contour, bool open = false)
         {
+            this.open = open;
             forwardPts = new List<Vector2>(contour);
+            if (open)
+            {
+                forward = new ContourPath(forwardPts, true);
+                active = forward;
+                Direction = 1;
+                Blade = forwardPts[0];
+                return;
+            }
             // El mismo contorno recorrido al revés, empezando también en el primer punto.
             backwardPts = new List<Vector2> { forwardPts[0] };
             for (int i = forwardPts.Count - 1; i >= 1; i--) backwardPts.Add(forwardPts[i]);
@@ -95,7 +108,7 @@ namespace CardboardPets.Core
         {
             if (active == null) return false;
             float slack = Mathf.Max(0.12f, 0.01f * Length);
-            return Param >= Length - slack && Vector2.Distance(Blade, Start) <= closeRadius;
+            return Param >= Length - slack && Vector2.Distance(Blade, End) <= closeRadius;
         }
 
         /// <summary>Lo que falta para cerrar la forma.</summary>

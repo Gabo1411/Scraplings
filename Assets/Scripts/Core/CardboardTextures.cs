@@ -34,36 +34,37 @@ namespace CardboardPets.Core
         }
 
         /// <summary>
-        /// Canto corrugado: u recorre el perímetro, v recorre el grosor.
-        /// Dos "liners" (capas lisas) arriba y abajo y una onda (flauta) en medio.
+        /// Canto corrugado: u recorre el perímetro (dos ondas por baldosa), v recorre el grosor.
+        /// Dos "liners" (capas lisas) claras arriba y abajo y una onda (flauta) sombreada, con huecos oscuros.
         /// </summary>
-        public static Texture2D CreateEdge(int width = 128, int height = 64, int flutes = 4)
+        public static Texture2D CreateEdge(int width = 256, int height = 128)
         {
             var tex = new Texture2D(width, height, TextureFormat.RGBA32, true)
             {
-                name = "CardboardEdge", wrapMode = TextureWrapMode.Repeat, filterMode = FilterMode.Bilinear
+                name = "CardboardEdge", wrapMode = TextureWrapMode.Repeat, filterMode = FilterMode.Bilinear, anisoLevel = 8
             };
-            Color liner = Kraft * 0.95f;
-            Color flute = Kraft * 0.62f;
-            Color gap = Kraft * 0.28f;
             var px = new Color32[width * height];
             for (int y = 0; y < height; y++)
                 for (int x = 0; x < width; x++)
                 {
                     float u = x / (float)width, v = y / (float)height;
-                    float n = (Mathf.PerlinNoise(u * 40f, v * 6f) - 0.5f) * 0.12f;
+                    float n = (Mathf.PerlinNoise(u * 60f, v * 20f) - 0.5f) * 0.16f;
                     Color c;
-                    if (v < 0.16f || v > 0.84f)
+                    if (v < 0.17f || v > 0.83f)
                     {
-                        c = liner * (1f + n);
+                        c = Kraft * (v < 0.03f || v > 0.97f ? 0.8f : 1.12f);
                     }
                     else
                     {
-                        float centre = 0.5f + 0.2f * Mathf.Sin(u * Mathf.PI * 2f * flutes);
+                        float phase = u * Mathf.PI * 4f;
+                        float centre = 0.5f + 0.27f * Mathf.Sin(phase);
+                        float slope = Mathf.Abs(Mathf.Cos(phase));        // en las bajadas la onda se ve más ancha
                         float d = Mathf.Abs(v - centre);
-                        float k = Mathf.SmoothStep(1f, 0f, Mathf.InverseLerp(0.05f, 0.11f, d));
-                        c = Color.Lerp(gap, flute, k) * (1f + n);
+                        float k = Mathf.InverseLerp(0.11f + 0.05f * slope, 0.08f + 0.05f * slope, d);
+                        Color hollow = Kraft * Mathf.Lerp(0.14f, 0.34f, Mathf.InverseLerp(0.05f, 0.25f, d));
+                        c = Color.Lerp(hollow, Kraft * (v > centre ? 1.05f : 0.82f), k);
                     }
+                    c *= 1f + n;
                     c.a = 1f;
                     px[y * width + x] = c;
                 }

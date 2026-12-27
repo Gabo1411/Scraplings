@@ -18,7 +18,6 @@ namespace CardboardPets.Viewer
         [Header("Criatura")]
         public float creatureSize = 3f;
         [Range(0.02f, 0.6f)] public float thickness = DefaultThickness;
-        public float edgeTile = 0.45f;
 
         Camera cam;
         GameObject creature, ground;
@@ -114,7 +113,7 @@ namespace CardboardPets.Viewer
             }
             if (mesh != null) Destroy(mesh);
 
-            mesh = CardboardMeshBuilder.Build(source, thickness, edgeTile);
+            mesh = CardboardMeshBuilder.Build(source, thickness);
             creature.GetComponent<MeshFilter>().sharedMesh = mesh;
             // Submeshes: 0 frente (pintura si existe), 1 canto, 2 dorso liso.
             creature.GetComponent<MeshRenderer>().sharedMaterials = new[] { FrontMaterial(), edgeMat, plainMat };

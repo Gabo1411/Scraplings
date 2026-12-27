@@ -10,7 +10,7 @@ namespace CardboardPets.Table
     /// Sims/Animal Crossing, criaturas que deambulan a saltitos y que el jugador puede agarrar,
     /// mover y soltar. Si se sueltan fuera de la mesa reaparecen en el centro entre humo.
     /// </summary>
-    public class TableController : MonoBehaviour, ITableContext
+    public partial class TableController : MonoBehaviour, ITableContext
     {
         [Header("Mesa")]
         // No serializados: así un cambio de tamaño aquí no queda tapado por valores viejos guardados en la escena.
@@ -125,11 +125,13 @@ namespace CardboardPets.Table
                 // De fondo del menú: tus criaturas si ya tienes (hasta 8) o unas de muestra; y la pelota, para que jueguen.
                 if (CreatureStore.Count > 0) { for (int i = 0; i < CreatureStore.Count && i < 8; i++) SpawnActor(CreatureStore.All[i]); }
                 else foreach (var d in MakeDemoCreatures()) SpawnActor(d);
+                SpawnDecorations();
                 SpawnBall(false);
                 MenuCamera(0f);
             }
             else
             {
+                SpawnDecorations();
                 foreach (var data in CreatureStore.All) SpawnActor(data);
                 if (PlayerPrefs.GetInt(BallPref, 0) == 1) SpawnBall(false);
             }
@@ -239,6 +241,7 @@ namespace CardboardPets.Table
             Vector2 pos = arrived
                 ? (actors.Count > 0 ? Random.insideUnitCircle * 1.5f : Vector2.zero)
                 : new Vector2(data.Position.x, data.Position.z);
+            pos = ClearSpot(pos, actor.WorldWidth * DecorationRoom);
             actors.Add(actor);
             actor.SpawnAt(pos, arrived);
             if (arrived) SmokePuff.Spawn(new Vector3(pos.x, SurfaceY + 0.4f, pos.y), 1f);
@@ -318,6 +321,8 @@ namespace CardboardPets.Table
             // Lo que estaba cayendo al cesto ya está descartado: no debe volver en la próxima partida.
             foreach (var a in actors)
                 if (a != null && a.CurrentMode == CreatureActor.Mode.Trashed) CreatureStore.Remove(a.Data);
+            foreach (var d in decorations)
+                if (d != null && d.Trashed) DecorationStore.Remove(d.Data);
             SavePositions();
             SaveSystem.Save();
             if (cursor != null) cursor.Destroy();
@@ -326,6 +331,8 @@ namespace CardboardPets.Table
         }
 
         // ITableContext
+        public bool CanLeap(Vector2 from, Vector2 to, CreatureActor who) => PathClear(from, to, who.WorldWidth * DecorationRoom);
+
         public Vector2 PickWanderTarget(CreatureActor who)
         {
             // Si hay una pelota en la mesa, a veces van hacia ella (a jugar).
@@ -342,13 +349,14 @@ namespace CardboardPets.Table
             float y0 = r.yMin + margin, y1 = Mathf.Max(y0, r.yMax - margin);
 
             Vector2 best = who.Ground;
-            float bestScore = -1f;
+            float bestScore = float.MinValue;
             for (int i = 0; i < 6; i++)
             {
                 var cand = new Vector2(Random.Range(x0, x1), Random.Range(y0, y1));
                 float score = 1000f;
                 foreach (var o in actors)
                     if (o != null && o != who) score = Mathf.Min(score, Vector2.Distance(cand, o.Ground));
+                if (!PathClear(who.Ground, cand, who.WorldWidth * DecorationRoom)) score -= 2000f;   // con una decoración en el medio, no
                 if (score > bestScore) { bestScore = score; best = cand; }
             }
             return best;
@@ -396,7 +404,7 @@ namespace CardboardPets.Table
             Vector2 gui = MouseGui();
             if (panelRect.Contains(gui)) return true;
             Vector2 size = GuiSize();
-            return held == null && TrashBin.HitRect(size.x, size.y).Contains(gui);
+            return held == null && heldDecoration == null && TrashBin.HitRect(size.x, size.y).Contains(gui);
         }
 
         /// <summary>¿El cursor está sobre la zona del cesto (abajo a la derecha de la pantalla)?</summary>
@@ -427,6 +435,8 @@ namespace CardboardPets.Table
 
             foreach (var a in actors) if (a != null) a.Tick(dt);
             Separate(dt);
+            TickDecorations(dt);
+            SeparateFromDecorations(dt);
             TickToys(dt);
             TickBehaviors(dt);
             TickSleep(dt);
@@ -451,6 +461,7 @@ namespace CardboardPets.Table
                 if (!a.ReadyToRespawn) continue;
                 SmokePuff.Spawn(a.transform.position + Vector3.up * 0.2f, 0.9f);             // desaparece del suelo...
                 Vector2 pos = actors.Count > 1 ? Random.insideUnitCircle * 1.2f : Vector2.zero;
+                pos = ClearSpot(pos, a.WorldWidth * DecorationRoom);
                 a.AppearOnTable(pos);                                                         // ...y aparece en la mesa
                 SmokePuff.Spawn(new Vector3(pos.x, SurfaceY + 0.3f, pos.y), 1f);
             }
@@ -463,7 +474,8 @@ namespace CardboardPets.Table
             float progress = -1f;
             foreach (var a in actors)
                 if (a != null && a.CurrentMode == CreatureActor.Mode.Trashed) { progress = Mathf.Max(progress, a.TrashProgress); }
-            bool anyHeld = held != null || heldBall != null;
+            foreach (var d in decorations) if (d.Trashed) progress = Mathf.Max(progress, d.TrashProgress);
+            bool anyHeld = held != null || heldBall != null || heldDecoration != null;
             bool hovering = anyHeld && CursorOverBin();
             bin.Tick(dt, hovering, progress, anyHeld);
         }
@@ -477,7 +489,8 @@ namespace CardboardPets.Table
                     camYaw += Input.GetAxis("Mouse X") * 3f;
                     camPitch = Mathf.Clamp(camPitch - Input.GetAxis("Mouse Y") * 3f, 20f, 78f);
                 }
-                camDist = Mathf.Clamp(camDist - Input.mouseScrollDelta.y * 1.2f, 6f, 18f);
+                if (heldDecoration == null)                              // con una decoración en la mano, la rueda la gira
+                    camDist = Mathf.Clamp(camDist - Input.mouseScrollDelta.y * 1.2f, 6f, 18f);
 
                 if (Input.GetMouseButton(2))
                     Pan(-Input.GetAxis("Mouse X") * camDist * 0.05f, -Input.GetAxis("Mouse Y") * camDist * 0.05f);
@@ -555,6 +568,7 @@ namespace CardboardPets.Table
 
         void Deselect()
         {
+            selectedDecoration = null;
             if (selected == null) return;
             var a = selected;
             selected = null;
@@ -752,6 +766,7 @@ namespace CardboardPets.Table
             var ray = cam.ScreenPointToRay(Input.mousePosition);
 
             if (heldBall != null) { HandleBallHeld(ray); return; }
+            if (heldDecoration != null) { HandleDecorationHeld(ray); return; }
 
             if (held == null)
             {
@@ -775,17 +790,34 @@ namespace CardboardPets.Table
                 if (ballUnder != null) under = null;
                 if (ball != null) ball.Hovered = ballUnder != null;
 
-                // El interruptor del fondo de la mesa: solo si no hay una criatura ni la pelota debajo del cursor.
-                bool overSwitch = !overUi && under == null && ballUnder == null && lighting != null && lighting.RaySwitch(ray);
+                // Una decoración por delante de la criatura o la pelota se lleva el clic.
+                DecorationActor decorationUnder = null;
+                if (!overUi)
+                {
+                    float limit = ballUnder != null ? Vector3.Distance(ray.origin, ball.transform.position) : underDist;
+                    decorationUnder = DecorationUnder(ray, limit);
+                    if (decorationUnder != null)
+                    {
+                        under = null;
+                        ballUnder = null;
+                        if (ball != null) ball.Hovered = false;
+                    }
+                }
+                foreach (var d in decorations) d.Hovered = d == decorationUnder;
+
+                // El interruptor del fondo de la mesa: solo si no hay nada más debajo del cursor.
+                bool overSwitch = !overUi && under == null && ballUnder == null && decorationUnder == null && lighting != null && lighting.RaySwitch(ray);
                 hoverSwitch = overSwitch;
                 if (lighting != null) lighting.SetSwitchHover(overSwitch);
 
                 foreach (var a in actors) if (a != null) a.Hovered = a == under;
-                CursorOverCreature = under != null || ballUnder != null || overSwitch;
+                CursorOverCreature = under != null || ballUnder != null || decorationUnder != null || overSwitch;
 
                 if (Input.GetKeyDown(KeyCode.Escape)) Deselect();
                 // Un clic en el vacío cierra la ficha y suelta el foco de los campos de texto.
                 if (!overUi && under == null && Input.GetMouseButtonDown(0)) { Deselect(); GUIUtility.keyboardControl = 0; }
+
+                if (decorationUnder != null && Input.GetMouseButtonDown(0)) { PressDecoration(decorationUnder, ray); return; }
 
                 if (ballUnder != null && Input.GetMouseButtonDown(0))
                 {
@@ -810,6 +842,8 @@ namespace CardboardPets.Table
                 // Editar: doble click sobre la criatura, o la tecla E mientras se la señala.
                 bool typing = GUIUtility.keyboardControl != 0;
                 if (!typing && Input.GetKeyDown(KeyCode.E) && (under != null || selected != null)) { EditCreature(under != null ? under : selected); return; }
+                if (!typing && Input.GetKeyDown(KeyCode.E) && (decorationUnder != null || selectedDecoration != null))
+                { EditDecoration(decorationUnder != null ? decorationUnder : selectedDecoration); return; }
                 if (under != null && Input.GetMouseButtonDown(0))
                 {
                     if (under == lastClicked && Time.unscaledTime - lastClickTime < DoubleClickTime) { EditCreature(under); return; }
@@ -1157,12 +1191,14 @@ namespace CardboardPets.Table
             if (selected != null && (selected.IsGone || !actors.Contains(selected) || !selected.CanBeGrabbed)) selected = null;
 
             UiKit.Hint(hoverSwitch && held == null && heldBall == null ? "<b>Clic</b> para encender o apagar la luz de la mesa  <b>[L]</b>"
+                     : heldDecoration != null ? "Suéltala donde quieras · <b>Rueda</b> o <b>Q / R</b> para girarla · arrástrala al cesto para borrarla"
+                     : selectedDecoration != null ? "<b>Esc</b> cerrar la ficha · <b>E</b> pintarla · arrástrala para moverla"
                      : heldBall != null ? "Suelta la pelota · muévela rápido y suéltala para <b>tirarla</b> · sobre el cesto se guarda"
                      : held != null ? "Suéltala sobre la mesa · fuera de la mesa cae al suelo · arrástrala al cesto para borrarla"
                      : selected != null ? "<b>Esc</b> cerrar la ficha · <b>E</b> editar · escribe arriba para cambiar el nombre"
                      : "<b>Clic</b> agarrar y mover · <b>Doble clic</b> o <b>E</b> editar · <b>Clic der</b> rotar la vista · <b>Clic central</b> o <b>WASD</b> desplazar · <b>Rueda</b> zoom");
 
-            panelRect = new Rect(10, 52, 250, 396 + (RoomLighting.Mode == RoomLighting.TimeMode.Manual ? 78f : 0f));
+            panelRect = new Rect(10, 52, 250, 434 + (RoomLighting.Mode == RoomLighting.TimeMode.Manual ? 78f : 0f));
             UiTheme.BeginPanel(ref panelRect, "Sala de estar");
 
             GUILayout.Label($"Criaturas en la mesa: {actors.Count}");
@@ -1203,19 +1239,24 @@ namespace CardboardPets.Table
             if (Event.current.type == EventType.Repaint && GUILayoutUtility.GetLastRect().Contains(Event.current.mousePosition))
                 UiKit.Hint("Trae a la mesa una criatura guardada como archivo <b>.scrapling</b>");
             // Hacer una criatura nueva en el taller (parte de un cartón limpio).
-            if (GUILayout.Button("+  Nueva criatura", GUILayout.Height(34))) { SaveNow(); ShapeStore.Clear(); SceneManager.LoadScene(SceneNames.Recorte); }
+            if (GUILayout.Button("+  Nueva criatura", GUILayout.Height(34))) { SaveNow(); DecorationDraft.Active = false; ShapeStore.Clear(); SceneManager.LoadScene(SceneNames.Recorte); }
+            if (GUILayout.Button("+  Nueva decoración", GUILayout.Height(34))) NewDecoration();
+            if (Event.current.type == EventType.Repaint && GUILayoutUtility.GetLastRect().Contains(Event.current.mousePosition))
+                UiKit.Hint("Dibuja media silueta y sale una figura en cruz: un pino, un hongo, un cartel...");
             if (GUILayout.Button("Agregar criatura de prueba")) AddTestCreature();
             if (GUILayout.Button("Vaciar mesa"))
                 UiKit.Confirm("Vaciar la mesa", "Se borran todas las criaturas de la mesa. No se puede deshacer.", "Vaciar", () => { ClearTable(); UiKit.Toast("Mesa vaciada"); });
             GUILayout.EndArea();
 
             DrawCreatureCard(gs, s);
+            DrawDecorationCard(gs, s);
             DrawFilesPanel(gs);
 
             int step = UiKit.Stepper(gs.x, UiKit.StepTable);
             if (step >= 0)
             {
                 SaveNow();
+                DecorationDraft.Active = false;
                 if (step == UiKit.StepCreate) ShapeStore.Clear();               // desde la mesa, "Crear" empieza un cartón limpio
                 SceneManager.LoadScene(UiKit.SceneForStep(step));
             }
@@ -1227,7 +1268,7 @@ namespace CardboardPets.Table
             UiKit.EndUi();
 
             // El cursor se dibuja el último para quedar sobre todo.
-            cursor.Draw(CursorOverCreature && held == null, held != null);
+            cursor.Draw(CursorOverCreature && held == null && heldDecoration == null, held != null || heldDecoration != null);
         }
 
         /// <summary>Ficha junto a la criatura elegida con un clic: su nombre (editable), Editar y Borrar.</summary>
