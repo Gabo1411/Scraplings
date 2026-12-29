@@ -75,7 +75,12 @@ namespace CardboardPets.Painting
         void Awake()
         {
             decorationMode = ActiveWork.IsDecoration;
-            if (decorationMode) { piece = DecorationDraft.Piece; decorationIsNew = DecorationDraft.IsNew; }
+            if (decorationMode)
+            {
+                piece = DecorationDraft.Piece;
+                decorationIsNew = DecorationDraft.IsNew;
+                mirror = !piece.Based;                        // una figura suelta suele ser despareja
+            }
             AccessoryView.Flat = true;                       // aquí los accesorios se ven sin luces, igual que la pintura de la pieza
             cam = Camera.main;
             cam.orthographic = false;
@@ -128,7 +133,7 @@ namespace CardboardPets.Painting
             if (decorationMode) BuildMirrorGuides();
         }
 
-        /// <summary>La línea del medio (por ahí cruza la otra lámina) y el segundo aro del pincel.</summary>
+        /// <summary>La línea del medio (en cruz, por ahí cruza la otra lámina) y el segundo aro del pincel.</summary>
         void BuildMirrorGuides()
         {
             axisGuide = new GameObject("AxisGuide");
@@ -322,6 +327,7 @@ namespace CardboardPets.Painting
             }
             HandleShortcuts();
             UpdateCamera();
+            if (axisGuide != null) axisGuide.SetActive(!piece.Based || mirror);
 
             bool overUi = PointerOverPanel();
             Vector3 pt = default;
@@ -687,8 +693,8 @@ namespace CardboardPets.Painting
         {
             if (decorationMode)
             {
-                if (GUILayout.Button(decorationIsNew ? "Siguiente  ▶" : "Guardar cambios  ▶", GUILayout.Height(34))) StartPreview();
-                if (GUILayout.Button(decorationIsNew ? "◀  Volver" : "◀  Cancelar y volver a la mesa")) LeaveDecorationPaint();
+                if (GUILayout.Button(decorationIsNew ? WebBridge.Safe("Siguiente  ▶") : WebBridge.Safe("Guardar cambios  ▶"), GUILayout.Height(34))) StartPreview();
+                if (GUILayout.Button(decorationIsNew ? WebBridge.Safe("◀  Volver") : WebBridge.Safe("◀  Cancelar y volver a la mesa"))) LeaveDecorationPaint();
                 return;
             }
             if (ActiveWork.IsAccessory)
@@ -696,26 +702,26 @@ namespace CardboardPets.Painting
                 // Fabricando un accesorio: se le pone nombre y se guarda en la bandeja.
                 GUILayout.Label(AccessoryDraft.Editing != null ? "Nombre del accesorio" : "Nombre del accesorio", UiTheme.Heading);
                 // Empieza vacío; si se deja así, el accesorio se llama "Accesorio".
-                accessoryName = UiTheme.NameFieldLayout(accessoryName, "Ponle un nombre…", 20, "accessoryName");
+                accessoryName = UiTheme.NameFieldLayout(accessoryName, WebBridge.Safe("Ponle un nombre…"), 20, "accessoryName");
                 if (AccessoryDraft.Editing != null)
                 {
-                    if (GUILayout.Button("Guardar cambios  ▶", GUILayout.Height(34))) SaveAccessory();
-                    if (GUILayout.Button("◀  Cancelar y volver")) CancelAccessoryEdit();
+                    if (GUILayout.Button(WebBridge.Safe("Guardar cambios  ▶"), GUILayout.Height(34))) SaveAccessory();
+                    if (GUILayout.Button(WebBridge.Safe("◀  Cancelar y volver"))) CancelAccessoryEdit();
                 }
                 else
                 {
-                    if (GUILayout.Button("Guardar accesorio  ▶", GUILayout.Height(34))) SaveAccessory();
-                    if (GUILayout.Button("◀  Volver")) { SaveToStore(); SceneManager.LoadScene(SceneNames.Extrusion); }
+                    if (GUILayout.Button(WebBridge.Safe("Guardar accesorio  ▶"), GUILayout.Height(34))) SaveAccessory();
+                    if (GUILayout.Button(WebBridge.Safe("◀  Volver"))) { SaveToStore(); SceneManager.LoadScene(SceneNames.Extrusion); }
                 }
                 return;
             }
-            if (GUILayout.Button(EditSession.Active ? "Guardar cambios  ▶" : "Siguiente  ▶", GUILayout.Height(34))) StartPreview();
+            if (GUILayout.Button(EditSession.Active ? WebBridge.Safe("Guardar cambios  ▶") : WebBridge.Safe("Siguiente  ▶"), GUILayout.Height(34))) StartPreview();
             if (EditSession.Active)
             {
                 // Editando una criatura de la mesa: volver cancela los cambios.
-                if (GUILayout.Button("◀  Cancelar y volver a la mesa")) CancelEdit();
+                if (GUILayout.Button(WebBridge.Safe("◀  Cancelar y volver a la mesa"))) CancelEdit();
             }
-            else if (GUILayout.Button("◀  Volver")) { SaveToStore(); accessories.SyncAll(); SceneManager.LoadScene(SceneNames.Extrusion); }
+            else if (GUILayout.Button(WebBridge.Safe("◀  Volver"))) { SaveToStore(); accessories.SyncAll(); SceneManager.LoadScene(SceneNames.Extrusion); }
         }
 
         // ------------------------------------------------------------------ Vista previa / entrega a la mesa
@@ -807,7 +813,7 @@ namespace CardboardPets.Painting
             creature.SetActive(false);
             axisGuide.SetActive(false);
             mirrorRing.enabled = false;
-            var data = new DecorationData { Half = piece.Half, Thickness = piece.Thickness, Face = canvas.Texture };
+            var data = new DecorationData { Half = piece.Half, Outline = piece.Outline, Thickness = piece.Thickness, Face = canvas.Texture };
             previewPiece = DecorationView.Build(data, null, edgeMat, plainMat, 0);
             previewPiece.transform.localScale = Vector3.one * PieceScale;
         }
@@ -819,7 +825,7 @@ namespace CardboardPets.Painting
             {
                 Destroy(previewPiece);
                 creature.SetActive(true);
-                axisGuide.SetActive(true);
+                axisGuide.SetActive(!piece.Based || mirror);
             }
             creature.GetComponent<MeshRenderer>().sharedMaterials = new[] { paintMat, edgeMat, plainMat };      // de nuevo sin luces para seguir pintando
             creature.transform.SetPositionAndRotation(Vector3.zero, Quaternion.identity);
@@ -850,7 +856,8 @@ namespace CardboardPets.Painting
             Vector3 target = new Vector3(0f, 0.35f + sourceBounds.height * 0.45f, 0f);
             Quaternion rot = Quaternion.Euler(12f, 0f, 0f);
             cam.transform.SetPositionAndRotation(target - rot * Vector3.forward * (creatureSize * 3f), rot);
-            BlobShadow.Place(previewShadow, new Vector3(0f, 0.01f, 0f), sourceBounds.width * 0.48f, 0.36f);
+            float shadow = piece.Based ? piece.BaseRadius * PieceScale * 1.15f : sourceBounds.width * 0.48f;
+            BlobShadow.Place(previewShadow, new Vector3(0f, 0.01f, 0f), shadow, 0.36f);
         }
 
         void DrawPreviewUI(float s)
@@ -864,13 +871,13 @@ namespace CardboardPets.Painting
             {
                 // Nombre de la criatura (aparecerá sobre ella en la mesa)
                 GUI.Label(new Rect(w * 0.5f - 160, h - 108, 320, 22), "Nombre de tu criatura (opcional)", UiTheme.Centered);
-                creatureName = UiTheme.NameField(new Rect(w * 0.5f - 150, h - 82, 300, 34), creatureName, "Ponle un nombre…", 20, "creatureName");
+                creatureName = UiTheme.NameField(new Rect(w * 0.5f - 150, h - 82, 300, 34), creatureName, WebBridge.Safe("Ponle un nombre…"), 20, "creatureName");
                 if (focusName && Event.current.type == EventType.Repaint) { GUI.FocusControl("creatureName"); focusName = false; }
             }
 
             bool back = decorationMode ? !decorationIsNew : EditSession.Active;
-            if (GUI.Button(new Rect(20, h - 70, 210, 48), "◀  Volver")) EndPreview();
-            if (GUI.Button(new Rect(w - 250, h - 70, 230, 48), back ? "Devolver a la mesa  ▶" : "Llevar a la mesa  ▶")) BringToTable();
+            if (GUI.Button(new Rect(20, h - 70, 210, 48), WebBridge.Safe("◀  Volver"))) EndPreview();
+            if (GUI.Button(new Rect(w - 250, h - 70, 230, 48), back ? WebBridge.Safe("Devolver a la mesa  ▶") : WebBridge.Safe("Llevar a la mesa  ▶"))) BringToTable();
         }
 
         /// <summary>Descarta los cambios de la criatura que se estaba editando y vuelve a la mesa.</summary>

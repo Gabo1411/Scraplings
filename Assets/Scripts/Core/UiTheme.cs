@@ -267,8 +267,13 @@ namespace CardboardPets.Core
 
         static void Build()
         {
-            font = Font.CreateDynamicFontFromOSFont(new[] { "Segoe UI", "Calibri", "Arial" }, 14);
-            fontBold = Font.CreateDynamicFontFromOSFont(new[] { "Georgia", "Cambria", "Times New Roman" }, 16);
+            if (WebBridge.IsWeb)                                              // el navegador no presta las fuentes del sistema
+                font = fontBold = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+            else
+            {
+                font = Font.CreateDynamicFontFromOSFont(new[] { "Segoe UI", "Calibri", "Arial" }, 14);
+                fontBold = Font.CreateDynamicFontFromOSFont(new[] { "Georgia", "Cambria", "Times New Roman" }, 16);
+            }
 
             skin = ScriptableObject.CreateInstance<GUISkin>();
             skin.hideFlags = HideFlags.HideAndDontSave;

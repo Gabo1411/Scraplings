@@ -185,8 +185,8 @@ namespace CardboardPets.Viewer
             UiKit.Hint("<b>Arrastra</b> para orbitar · <b>Rueda</b> zoom · si no tocas la cámara, gira sola");
 
             GUILayout.FlexibleSpace();
-            if (GUILayout.Button("Siguiente  ▶", GUILayout.Height(34))) SceneManager.LoadScene(SceneNames.Personalizar);
-            if (GUILayout.Button("◀  Volver")) SceneManager.LoadScene(ActiveWork.IsAccessory ? SceneNames.Accesorios : SceneNames.Recorte);
+            if (GUILayout.Button(WebBridge.Safe("Siguiente  ▶"), GUILayout.Height(34))) SceneManager.LoadScene(SceneNames.Personalizar);
+            if (GUILayout.Button(WebBridge.Safe("◀  Volver"))) SceneManager.LoadScene(ActiveWork.IsAccessory ? SceneNames.Accesorios : SceneNames.Recorte);
             GUILayout.EndArea();
 
             if (ActiveWork.IsAccessory) UiKit.ModeBanner(gs.x, "Haciendo un accesorio");

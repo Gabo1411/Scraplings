@@ -175,9 +175,9 @@ namespace CardboardPets.Menu
             if (play.Contains(Event.current.mousePosition))
                 UiKit.Hint(count > 0 ? $"Volver a la mesa · {count} {(count == 1 ? "criatura te espera" : "criaturas te esperan")}" : "Hacer tu primera criatura en el taller");
 
-            float half = (w - gap) * 0.5f;
+            float half = WebBridge.IsWeb ? w : (w - gap) * 0.5f;           // en el navegador no hay "Salir": se cierra la pestaña
             if (GUI.Button(new Rect(x, y + h + gap, half, 48f), "Opciones", mediumButton)) page = Page.Options;
-            if (GUI.Button(new Rect(x + half + gap, y + h + gap, half, 48f), "Salir", mediumButton)) Quit();
+            if (!WebBridge.IsWeb && GUI.Button(new Rect(x + half + gap, y + h + gap, half, 48f), "Salir", mediumButton)) Quit();
 
             GUI.color = color;
         }
@@ -191,7 +191,7 @@ namespace CardboardPets.Menu
 
             GUILayout.BeginHorizontal();
             GUILayout.Label($"Tamaño de la interfaz: {UiKit.UserScale * 100f:0}%", GUILayout.Width(250f));
-            if (GUILayout.Button("A−", GUILayout.Width(44f), GUILayout.Height(30f))) UiKit.UserScale -= 0.1f;
+            if (GUILayout.Button(WebBridge.Safe("A−"), GUILayout.Width(44f), GUILayout.Height(30f))) UiKit.UserScale -= 0.1f;
             if (GUILayout.Button("A+", GUILayout.Width(44f), GUILayout.Height(30f))) UiKit.UserScale += 0.1f;
             GUILayout.EndHorizontal();
 

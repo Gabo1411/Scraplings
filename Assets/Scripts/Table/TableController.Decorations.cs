@@ -85,9 +85,9 @@ namespace CardboardPets.Table
                 foreach (var d in decorations)
                 {
                     if (d.Held || d.Trashed) continue;
-                    float min = d.HalfThickness + a.WorldWidth * DecorationRoom;
                     for (int part = 0; part < 2; part++)
                     {
+                        float min = d.Radius(part) + a.WorldWidth * DecorationRoom;
                         d.Footprint(part, out Vector2 p0, out Vector2 p1);
                         Vector2 near = DecorationActor.ClosestOnSegment(a.Ground, p0, p1);
                         Vector2 away = a.Ground - near;
@@ -111,7 +111,7 @@ namespace CardboardPets.Table
                 for (int part = 0; part < 2; part++)
                 {
                     d.Footprint(part, out Vector2 p0, out Vector2 p1);
-                    if (Vector2.Distance(p, DecorationActor.ClosestOnSegment(p, p0, p1)) < radius + d.HalfThickness) return false;
+                    if (Vector2.Distance(p, DecorationActor.ClosestOnSegment(p, p0, p1)) < radius + d.Radius(part)) return false;
                 }
             }
             return true;
@@ -142,9 +142,10 @@ namespace CardboardPets.Table
                     d.Footprint(part, out Vector2 p0, out Vector2 p1);
                     // El destino nunca puede quedar encima; el camino, solo si ya no está pegada a ella.
                     Vector2 near = DecorationActor.ClosestOnSegment(to, p0, p1);
-                    if (Vector2.Distance(to, near) < radius + d.HalfThickness) return false;
-                    bool leaving = Vector2.Distance(from, DecorationActor.ClosestOnSegment(from, p0, p1)) < radius + d.HalfThickness + 0.1f;
-                    if (!leaving && DecorationActor.SegmentDistance(from, to, p0, p1) < radius + d.HalfThickness) return false;
+                    float room = radius + d.Radius(part);
+                    if (Vector2.Distance(to, near) < room) return false;
+                    bool leaving = Vector2.Distance(from, DecorationActor.ClosestOnSegment(from, p0, p1)) < room + 0.1f;
+                    if (!leaving && DecorationActor.SegmentDistance(from, to, p0, p1) < room) return false;
                 }
             }
             return true;
@@ -267,8 +268,8 @@ namespace CardboardPets.Table
             float half = (w - 24f - 6f) * 0.5f;
             var left = new Rect(r.x + 12f, r.y + 12f, half, 34f);
             var right = new Rect(left.xMax + 6f, left.y, half, 34f);
-            if (GUI.Button(left, "◀  Girar")) { d.Turn(-DecorationActor.TurnStep); SaveNow(); }
-            if (GUI.Button(right, "Girar  ▶")) { d.Turn(DecorationActor.TurnStep); SaveNow(); }
+            if (GUI.Button(left, WebBridge.Safe("◀  Girar"))) { d.Turn(-DecorationActor.TurnStep); SaveNow(); }
+            if (GUI.Button(right, WebBridge.Safe("Girar  ▶"))) { d.Turn(DecorationActor.TurnStep); SaveNow(); }
             if (left.Contains(Event.current.mousePosition) || right.Contains(Event.current.mousePosition))
                 UiKit.Hint("También: mientras la sostienes, <b>rueda del ratón</b> o <b>Q / R</b>");
 

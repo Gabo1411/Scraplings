@@ -172,7 +172,7 @@ namespace CardboardPets.Table
 
             float speed = v.magnitude;
             ball.Body.position = closest + n * (Radius + 0.01f);
-            if (speed >= KnockSpeed)
+            if (speed >= KnockSpeed && !a.Attentive)               // con la ficha abierta la pelota solo rebota
             {
                 a.Knock(v, room);
                 a.HitImmunity = 0.5f;

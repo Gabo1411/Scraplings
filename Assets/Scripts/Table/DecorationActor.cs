@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using CardboardPets.Core;
 using UnityEngine;
 
@@ -33,10 +34,13 @@ namespace CardboardPets.Table
         public float Height { get; private set; }
         public float HalfWidth { get; private set; }
         public float HalfThickness { get; private set; }
+        /// <summary>Radio de la base redonda (0 en las de cruz).</summary>
+        public float BaseRadius { get; private set; }
 
         float surfaceY, scale, lift, popT = 1f, hoverScale = 1f, trashT;
         float assembleT = AssembleDelay + AssembleTime;
-        float liftVel, shownYaw, yawVel, lowHalf;
+        float liftVel, shownYaw, yawVel, lowLeft, lowRight;      // el tramo de lámina que estorba, a cada lado del centro
+        Vector3 secondRest;                                      // dónde queda la pieza que baja
         System.Func<Vector3> trashTarget;
         Vector3 trashFrom;
         GameObject view, shadow;
@@ -53,6 +57,7 @@ namespace CardboardPets.Table
             view = DecorationView.Build(data, transform, edge, face, Layer);
             view.transform.localScale = Vector3.one * scale;
             second = view.transform.Find("Part1");
+            secondRest = second.localPosition;
             gameObject.layer = Layer;
             shadow = BlobShadow.Create("DecorationShadow");
             shadow.transform.SetParent(transform.parent, false);
@@ -69,32 +74,42 @@ namespace CardboardPets.Table
 
         void Measure()
         {
-            float top = 0f, half = 0f, low = 0f;
+            float top = 0f, half = 0f, left = 0f, right = 0f;
             float limit = BlockHeight / scale;
-            var pts = Data.Half;
-            for (int i = 0; i < pts.Length; i++)
+            IList<Vector2> pts = Data.Silhouette();
+            for (int i = 0; i < pts.Count; i++)
             {
-                Vector2 p = pts[i];
+                Vector2 p = pts[i], next = pts[(i + 1) % pts.Count];
                 top = Mathf.Max(top, p.y);
-                half = Mathf.Max(half, p.x);
-                if (p.y <= limit) low = Mathf.Max(low, p.x);
-                if (i + 1 < pts.Length && (p.y - limit) * (pts[i + 1].y - limit) < 0f)     // el lado cruza la altura límite
-                    low = Mathf.Max(low, Mathf.Lerp(p.x, pts[i + 1].x, (limit - p.y) / (pts[i + 1].y - p.y)));
+                half = Mathf.Max(half, Mathf.Abs(p.x));
+                if (p.y <= limit) { left = Mathf.Min(left, p.x); right = Mathf.Max(right, p.x); }
+                if ((p.y - limit) * (next.y - limit) >= 0f) continue;
+                float x = Mathf.Lerp(p.x, next.x, (limit - p.y) / (next.y - p.y));         // el lado cruza la altura límite
+                left = Mathf.Min(left, x);
+                right = Mathf.Max(right, x);
             }
-            Height = top * scale;
+            Height = (top + (Data.Based ? Data.Thickness * 0.5f : 0f)) * scale;
             HalfWidth = half * scale;
-            lowHalf = low * scale;
+            lowLeft = left * scale;
+            lowRight = right * scale;
             HalfThickness = Data.Thickness * 0.5f * scale;
+            BaseRadius = Data.BaseRadius * scale;
         }
 
-        /// <summary>El tramo que ocupa sobre la mesa la lámina "part" (0 o 1), visto desde arriba.</summary>
+        /// <summary>
+        /// Lo que ocupa sobre la mesa, visto desde arriba, en dos partes: un tramo con su grosor (Radius).
+        /// En cruz, las dos láminas; con base, la lámina y el disco (un tramo sin largo).
+        /// </summary>
         public void Footprint(int part, out Vector2 a, out Vector2 b)
         {
+            if (Data.Based && part == 1) { a = b = Ground; return; }
             Vector3 d = Quaternion.Euler(0f, Yaw + part * 90f, 0f) * Vector3.right;
-            var dir = new Vector2(d.x, d.z) * lowHalf;
-            a = Ground - dir;
-            b = Ground + dir;
+            var dir = new Vector2(d.x, d.z);
+            a = Ground + dir * lowLeft;
+            b = Ground + dir * lowRight;
         }
+
+        public float Radius(int part) => Data.Based && part == 1 ? BaseRadius : HalfThickness;
 
         /// <summary>Punto sobre ella donde va su ficha.</summary>
         public Vector3 CardAnchor => transform.position + Vector3.up * Height;
@@ -157,7 +172,7 @@ namespace CardboardPets.Table
         {
             float u = Mathf.Clamp01((assembleT - AssembleDelay) / AssembleTime);
             float drop = (Height / scale) * 0.75f + 0.6f;
-            second.localPosition = new Vector3(0f, drop * (1f - u * u), 0f);
+            second.localPosition = secondRest + new Vector3(0f, drop * (1f - u * u), 0f);
         }
 
         public void Tick(float dt)
@@ -195,7 +210,8 @@ namespace CardboardPets.Table
             transform.localScale = Vector3.one * (Mathf.Max(0.001f, pop) * hoverScale);
             float k = Mathf.Clamp01(lift / HeldLift);
             BlobShadow.Place(shadow, new Vector3(Ground.x, surfaceY + 0.012f, Ground.y),
-                             Mathf.Max(0.4f, HalfWidth * 0.95f) * Mathf.Lerp(1f, 0.85f, k), Mathf.Lerp(0.34f, 0.2f, k));
+                             Mathf.Max(0.4f, Data.Based ? BaseRadius * 1.15f : HalfWidth * 0.95f) * Mathf.Lerp(1f, 0.85f, k),
+                             Mathf.Lerp(0.34f, 0.2f, k));
         }
 
         void OnDestroy()

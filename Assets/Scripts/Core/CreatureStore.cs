@@ -65,7 +65,7 @@ namespace CardboardPets.Core
             return data;
         }
 
-        /// <summary>Agrega una criatura ya armada (por ejemplo, la que llega de un código para compartir).</summary>
+        /// <summary>Agrega una criatura ya armada (por ejemplo, la que llega en un archivo .scrapling).</summary>
         public static void AddExisting(CreatureData data)
         {
             if (data != null && !items.Contains(data)) items.Add(data);

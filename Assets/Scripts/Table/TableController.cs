@@ -378,8 +378,8 @@ namespace CardboardPets.Table
                     if (dist >= min) continue;
                     Vector2 dir = dist > 1e-3f ? d / dist : Vector2.right;
                     float push = (min - dist) * 2f * dt;
-                    a.Ground -= dir * push;
-                    b.Ground += dir * push;
+                    if (!a.Attentive) a.Ground -= dir * (b.Attentive ? push * 2f : push);       // la de la ficha no se mueve
+                    if (!b.Attentive) b.Ground += dir * (a.Attentive ? push * 2f : push);
                 }
         }
 
@@ -433,6 +433,8 @@ namespace CardboardPets.Table
                 HandleGrab(overUi);
             }
 
+            if (debugPointer.HasValue && debugHeld != null) DragHeld(debugHeld, cam.ScreenPointToRay(debugPointer.Value));
+            TickCard(Mathf.Min(Time.unscaledDeltaTime, 0.1f));
             foreach (var a in actors) if (a != null) a.Tick(dt);
             Separate(dt);
             TickDecorations(dt);
@@ -552,7 +554,6 @@ namespace CardboardPets.Table
 
         // ---- ficha de la criatura (clic corto): nombre, editar y borrar
         CreatureActor selected;
-        bool shareMenu;                                  // menú de compartir abierto en la ficha
         string nameAtSelect;
         float pressTime;
         Vector2 pressMouse;
@@ -562,8 +563,41 @@ namespace CardboardPets.Table
             if (selected == a) return;
             Deselect();
             selected = a;
-            shareMenu = false;
+            cardIdle = 0f;
+            cardRect = default;
             nameAtSelect = a.Data.Name;
+        }
+
+        const float CardTimeout = 5f;                      // segundos sin tocar la ficha antes de cerrarse sola
+        float cardIdle;
+        Rect cardRect;                                     // en coordenadas de interfaz, para saber si el cursor está encima
+        GUIStyle closeStyle;
+
+        /// <summary>Cierra la ficha olvidada y avisa a la criatura elegida que se quede quieta mirando a la cámara.</summary>
+        void TickCard(float dt)
+        {
+            if (selected != null)
+            {
+                Vector2 mouse = MouseGui();
+                bool busy = UiKit.ModalOpen || cardRect.Contains(mouse) ||
+                            (GUIUtility.keyboardControl != 0 && Input.anyKeyDown);
+                cardIdle = busy ? 0f : cardIdle + dt;
+                if (cardIdle >= CardTimeout) { Debug.Log($"[Mesa] ficha de «{selected.Data.Name}» cerrada sola a los {cardIdle:0.0} s"); CloseCard(); }
+            }
+            foreach (var a in actors)
+            {
+                if (a == null) continue;
+                a.Attentive = a == selected;
+                if (!a.Attentive) continue;
+                Vector3 from = a.transform.position - cam.transform.position;
+                a.AttentionYaw = Mathf.DeltaAngle(CameraYaw, Mathf.Atan2(from.x, from.z) * Mathf.Rad2Deg);
+            }
+        }
+
+        void CloseCard()
+        {
+            Deselect();
+            GUIUtility.keyboardControl = 0;
         }
 
         void Deselect()
@@ -572,25 +606,8 @@ namespace CardboardPets.Table
             if (selected == null) return;
             var a = selected;
             selected = null;
-            shareMenu = false;
             if (a.Data != null && string.IsNullOrWhiteSpace(a.Data.Name)) a.Data.Name = CreatureStore.DefaultName;
             if (a.Data != null && a.Data.Name != nameAtSelect) SaveNow();
-        }
-
-        /// <summary>Copia al portapapeles el código que contiene toda la criatura.</summary>
-        void CopyCode(CreatureActor a)
-        {
-            try
-            {
-                string code = CreatureCode.Encode(a.Data);
-                GUIUtility.systemCopyBuffer = code;
-                UiKit.Toast($"Código de «{a.Data.Name}» copiado ({Mathf.Max(1, code.Length / 1024)} KB)", 3f);
-            }
-            catch (System.Exception e)
-            {
-                Debug.LogWarning("[CardboardPets] No se pudo crear el código: " + e.Message);
-                UiKit.Toast("No se pudo crear el código", 3f);
-            }
         }
 
         // ---- archivos .scrapling
@@ -606,6 +623,7 @@ namespace CardboardPets.Table
         {
             string path = CreatureCode.SaveToFile(a.Data);
             if (path == null) { UiKit.Toast("No se pudo guardar el archivo", 3f); return; }
+            if (WebBridge.IsWeb) WebBridge.Download(System.IO.Path.GetFileName(path), System.IO.File.ReadAllBytes(path));
             UiKit.Toast($"«{a.Data.Name}» guardada como {System.IO.Path.GetFileName(path)}", 3.5f);
         }
 
@@ -656,7 +674,31 @@ namespace CardboardPets.Table
         }
 
         // Al volver al juego tras copiar un archivo a la carpeta, la lista se pone al día sola.
-        void OnApplicationFocus(bool focus) { if (focus && filesOpen) RefreshFiles(); }
+        // En la web se guarda al salir del juego: cerrar la pestaña no avisa.
+        void OnApplicationFocus(bool focus)
+        {
+            if (focus && filesOpen) RefreshFiles();
+            if (!focus && WebBridge.IsWeb && !menuMode) SaveNow();
+        }
+
+        /// <summary>En la web no hay carpeta a la vista: se elige el archivo en el navegador.</summary>
+        void PickFile()
+        {
+            WebBridge.PickFile(CreatureCode.FileExtension, 32 * 1024 * 1024, (fileName, bytes) =>
+            {
+                if (this == null) return;
+                string path = CreatureCode.AddFile(fileName, bytes);
+                if (path == null) { UiKit.Toast("No se pudo abrir el archivo", 3f); return; }
+                if (!CreatureCode.TryLoadFile(path, out _, out string error))
+                {
+                    System.IO.File.Delete(path);
+                    WebBridge.Flush();
+                    UiKit.Toast(error, 3.5f);
+                    return;
+                }
+                ImportFile(path);
+            });
+        }
 
         void OpenFolder()
         {
@@ -680,6 +722,17 @@ namespace CardboardPets.Table
 
         void CloseFiles() { filesOpen = false; ClearFileEntries(); }
 
+        void AskDeleteFile(FileEntry f)
+        {
+            string path = f.Info.FullName, creature = f.Name;
+            UiKit.Confirm("Borrar el archivo de «" + creature + "»", "No se puede recuperar. Las criaturas que ya están en la mesa no se tocan.", "Borrar", () =>
+            {
+                if (!CreatureCode.DeleteFile(path)) { UiKit.Toast("No se pudo borrar el archivo", 3f); return; }
+                if (filesOpen) RefreshFiles();
+                UiKit.Toast($"Archivo de «{creature}» borrado");
+            });
+        }
+
         /// <summary>Lista de los archivos .scrapling con vista previa: se elige uno para traer esa criatura a la mesa.</summary>
         void DrawFilesPanel(Vector2 gs)
         {
@@ -698,7 +751,8 @@ namespace CardboardPets.Table
             var list = new Rect(r.x + 14f, r.y + 40f, w - 28f, h - 40f - 62f);
             if (files.Count == 0)
             {
-                GUI.Label(list, "Todavía no hay archivos .scrapling.\nGuarda una criatura con <b>Compartir</b> en su ficha,\no pon aquí los archivos que te manden (icono de carpeta).", filesEmpty);
+                string add = WebBridge.IsWeb ? "o trae los que te manden con <b>Elegir archivo</b>." : "o pon aquí los archivos que te manden (icono de carpeta).";
+                GUI.Label(list, "Todavía no hay archivos .scrapling.\nGuarda una criatura con <b>Compartir</b> en su ficha,\n" + add, filesEmpty);
             }
             else
             {
@@ -712,30 +766,21 @@ namespace CardboardPets.Table
                     var thumb = new Rect(row.x + 2f, row.y + 2f, row.height - 4f, row.height - 4f);
                     GUI.Box(thumb, GUIContent.none, UiTheme.Slot);
                     if (f.Thumb != null) GUI.DrawTexture(new Rect(thumb.x + 2f, thumb.y + 2f, thumb.width - 4f, thumb.height - 4f), f.Thumb, ScaleMode.ScaleToFit);
-                    GUI.Label(new Rect(thumb.xMax + 10f, row.y, row.width - thumb.width - 130f, row.height),
+                    GUI.Label(new Rect(thumb.xMax + 10f, row.y, row.width - thumb.width - 172f, row.height),
                               $"<b>{f.Name}</b>\n<size=11><color=#d8c7a8>{Mathf.Max(1, (int)(f.Info.Length / 1024))} KB · {f.Info.LastWriteTime:dd/MM HH:mm}</color></size>", filesLabel);
-                    if (GUI.Button(new Rect(row.xMax - 100f, row.y + (row.height - 36f) * 0.5f, 96f, 36f), "Importar")) { ImportFile(f.Info.FullName); break; }
+                    var import = new Rect(row.xMax - 100f, row.y + (row.height - 36f) * 0.5f, 96f, 36f);
+                    if (UiKit.IconButton(new Rect(import.x - 46f, import.y, 40f, 36f), UiIcon.Trash, false, "<b>Borrar</b> este archivo")) AskDeleteFile(f);
+                    if (GUI.Button(import, "Importar")) { ImportFile(f.Info.FullName); break; }
                 }
                 GUI.EndScrollView();
             }
 
-            // Abajo: pegar un código de texto (avanzado), abrir la carpeta y cerrar.
+            // Abajo: elegir o abrir la carpeta, y cerrar.
             float by = r.yMax - 50f;
-            if (UiKit.IconButton(new Rect(r.x + 14f, by, 40f, 38f), UiIcon.Paste, false, "<b>Pegar código</b>: trae una criatura desde un código de texto que tengas copiado")) ImportCode();
-            if (UiKit.IconButton(new Rect(r.x + 60f, by, 40f, 38f), UiIcon.Folder, false, "<b>Abrir la carpeta</b> de criaturas (para copiar o pegar archivos .scrapling)")) OpenFolder();
+            if (WebBridge.IsWeb) { if (GUI.Button(new Rect(r.x + 14f, by, 150f, 38f), "Elegir archivo")) PickFile(); }
+            else if (UiKit.IconButton(new Rect(r.x + 14f, by, 40f, 38f), UiIcon.Folder, false, "<b>Abrir la carpeta</b> de criaturas (para copiar o pegar archivos .scrapling)")) OpenFolder();
             if (GUI.Button(new Rect(r.xMax - 134f, by, 120f, 38f), "Cerrar")) CloseFiles();
             if (Event.current.type == EventType.KeyDown && Event.current.keyCode == KeyCode.Escape && !UiKit.ModalOpen) { CloseFiles(); Event.current.Use(); }
-        }
-
-        /// <summary>Lee el código del portapapeles y hace aparecer la criatura en la mesa (con humo, como las nuevas).</summary>
-        void ImportCode()
-        {
-            if (!CreatureCode.TryDecode(GUIUtility.systemCopyBuffer, out var data, out string error)) { UiKit.Toast(error, 3.5f); return; }
-            CreatureStore.AddExisting(data);
-            SpawnActor(data);
-            SaveNow();
-            CloseFiles();
-            UiKit.Toast($"«{data.Name}» llegó a la mesa", 3f);
         }
 
         void TrashCreature(CreatureActor a)
@@ -748,7 +793,8 @@ namespace CardboardPets.Table
             UiKit.Toast("«" + name + "» se fue al cesto");
         }
 
-        const float DoubleClickTime = 0.4f;
+        const float DoubleClickTime = 0.4f, ClickTime = 0.3f;
+        Vector2 pressGround;
         CreatureActor lastClicked;
         float lastClickTime;
 
@@ -836,7 +882,7 @@ namespace CardboardPets.Table
                 }
 
                 // N: salta entre día y noche (para probar la sala a cualquier hora).
-                if (lighting != null && !typingNow && Input.GetKeyDown(KeyCode.N))
+                if (lighting != null && !WebBridge.IsWeb && !typingNow && Input.GetKeyDown(KeyCode.N))
                     UiKit.Toast(lighting.JumpDayNight() ? "Noche (hora a mano: 23:00)" : "Día (hora a mano: 13:00)", 1.8f);
 
                 // Editar: doble click sobre la criatura, o la tecla E mientras se la señala.
@@ -851,9 +897,11 @@ namespace CardboardPets.Table
                     lastClickTime = Time.unscaledTime;
                     pressTime = Time.unscaledTime;
                     pressMouse = Input.mousePosition;
+                    pressGround = under.Ground;
                     Deselect();
                     held = under;
                     held.Hovered = false;
+                    StartDrag(held, ray);
                     held.Grab(holdLift);
                 }
                 return;
@@ -869,8 +917,10 @@ namespace CardboardPets.Table
 
             if (Input.GetMouseButton(0))
             {
-                // Se agarra por el punto más alto: ese punto sigue al cursor y la criatura cuelga debajo.
-                held.SetHeldTarget(held.GroundForTop(RayToHoldPlane(ray, held)));
+                // El punto por el que se la agarró sigue al cursor: no pega ningún salto, sea cual sea su forma o el zoom.
+                // Mientras todavía puede ser un clic (corto y sin mover el ratón) no se corre de su lugar.
+                bool maybeClick = Time.unscaledTime - pressTime < ClickTime && Vector2.Distance(Input.mousePosition, pressMouse) < 8f;
+                DragHeld(held, ray, !maybeClick);
             }
             else
             {
@@ -885,7 +935,7 @@ namespace CardboardPets.Table
                 {
                     held.Drop();
                     // Un clic corto sin mover el mouse no es arrastrar: abre la ficha de la criatura.
-                    bool wasClick = Time.unscaledTime - pressTime < 0.3f && Vector2.Distance(Input.mousePosition, pressMouse) < 8f;
+                    bool wasClick = Time.unscaledTime - pressTime < ClickTime && Vector2.Distance(Input.mousePosition, pressMouse) < 8f;
                     if (wasClick) Select(held);
                 }
                 else
@@ -1059,6 +1109,13 @@ namespace CardboardPets.Table
             a.WakeUp();
         }
 
+        /// <summary>Herramientas de pruebas: la lista de archivos y el pedido de borrar el primero (para las capturas).</summary>
+        public void DebugFiles() { OpenFiles(); }
+        public void DebugDeleteFile() { if (files.Count > 0) AskDeleteFile(files[0]); }
+
+        /// <summary>Herramienta de pruebas: abre la ficha de la primera criatura (para las capturas).</summary>
+        public void DebugSelect() { if (actors.Count > 0 && actors[0] != null) Select(actors[0]); }
+
         /// <summary>Herramienta de pruebas: manda a dormir a todas las criaturas de golpe (para las capturas).</summary>
         public void DebugSleepAll()
         {
@@ -1087,7 +1144,7 @@ namespace CardboardPets.Table
                 // Con quién: otra criatura de pie, ni muy pegada ni muy lejos.
                 var others = new List<CreatureActor>();
                 foreach (var o in actors)
-                    if (o != null && o != a && (o.CurrentMode == CreatureActor.Mode.Idle || o.CurrentMode == CreatureActor.Mode.Hopping))
+                    if (o != null && o != a && !o.Attentive && (o.CurrentMode == CreatureActor.Mode.Idle || o.CurrentMode == CreatureActor.Mode.Hopping))
                     {
                         float d = Vector2.Distance(o.Ground, a.Ground);
                         if (d > 2f && d < 9f) others.Add(o);
@@ -1103,7 +1160,7 @@ namespace CardboardPets.Table
         void ResolveCharge(CreatureActor attacker)
         {
             var t = attacker.ChargeTarget;
-            if (t == null || !t.IsStanding || t.HitImmunity > 0f) return;
+            if (t == null || !t.IsStanding || t.Attentive || t.HitImmunity > 0f) return;
             if (Vector2.Distance(attacker.Ground, t.Ground) > attacker.HalfWidth + t.HalfWidth + 0.35f) return;      // falló: el otro se movió
 
             Vector2 dir = t.Ground - attacker.Ground;
@@ -1122,7 +1179,7 @@ namespace CardboardPets.Table
             bool aimed = false;
             var targets = new List<CreatureActor>();
             foreach (var o in actors)
-                if (o != null && o != kicker && o.IsStanding && Vector2.Distance(o.Ground, from) > 2.5f) targets.Add(o);
+                if (o != null && o != kicker && o.IsStanding && !o.Attentive && Vector2.Distance(o.Ground, from) > 2.5f) targets.Add(o);
 
             if (targets.Count > 0 && Random.value < 0.6f)
             {
@@ -1140,17 +1197,66 @@ namespace CardboardPets.Table
             ball.Kick(dir, Mathf.Clamp(aimed ? BallToy.AimedSpeedFor(dist) : BallToy.KickSpeedFor(dist), 3f, 12f));
         }
 
-        /// <summary>Punto (X,Z) del rayo del cursor sobre el plano a la altura del punto más alto de la criatura sostenida.</summary>
-        Vector2 RayToHoldPlane(Ray ray, CreatureActor who)
+        /// <summary>Qué parte de la altura de la cámara puede ocupar, como mucho, el punto por el que se sostiene a una criatura.</summary>
+        const float HoldUnderCamera = 0.6f;
+        const float MinHoldLift = 0.3f;
+        float grabHeight;          // a qué altura de la criatura se la agarró
+        Vector2 grabOffset;        // desde ese punto hasta sus pies
+
+        /// <summary>Anota por dónde se agarra a la criatura: el punto de ella que está bajo el cursor.</summary>
+        void StartDrag(CreatureActor who, Ray ray)
         {
-            float height = SurfaceY + holdLift + who.TopHeight;
-            var plane = new Plane(Vector3.up, new Vector3(0f, height, 0f));
-            if (plane.Raycast(ray, out float enter))
-            {
-                Vector3 p = ray.GetPoint(enter);
-                return new Vector2(p.x, p.z);
-            }
-            return who.Ground;
+            // Plano vertical de frente a la cámara que pasa por la criatura.
+            Vector3 feet = new Vector3(who.Ground.x, SurfaceY, who.Ground.y);
+            var plane = new Plane(Vector3.ProjectOnPlane(cam.transform.forward, Vector3.up).normalized, feet);
+            Vector3 p = plane.Raycast(ray, out float enter) ? ray.GetPoint(enter) : feet;
+            grabHeight = Mathf.Clamp(p.y - SurfaceY, 0f, who.TopHeight);
+            grabOffset = who.Ground - new Vector2(p.x, p.z);
+        }
+
+        /// <summary>
+        /// Lleva a la criatura sostenida de modo que el punto por el que se la agarró siga bajo el cursor. Se la levanta holdLift,
+        /// o menos si con mucho zoom eso la dejaba a la altura de la cámara. follow = false la deja donde estaba (todavía puede
+        /// ser un clic).
+        /// </summary>
+        void DragHeld(CreatureActor who, Ray ray, bool follow = true)
+        {
+            float camHeight = cam.transform.position.y - SurfaceY;
+            float lift = Mathf.Clamp(camHeight * HoldUnderCamera - grabHeight, MinHoldLift, holdLift);
+            who.SetHeldLift(lift);
+            if (!follow) { who.SetHeldTarget(pressGround); return; }
+
+            var plane = new Plane(Vector3.up, new Vector3(0f, SurfaceY + Mathf.Min(lift + grabHeight, camHeight * 0.8f), 0f));
+            if (!plane.Raycast(ray, out float enter)) return;                   // sin cruce se queda donde estaba
+            Vector3 p = ray.GetPoint(enter);
+            Rect room = RoomRect;
+            Vector2 at = new Vector2(p.x, p.z) + grabOffset;
+            who.SetHeldTarget(new Vector2(Mathf.Clamp(at.x, room.xMin + 0.5f, room.xMax - 0.5f), Mathf.Clamp(at.y, room.yMin + 0.5f, room.yMax - 0.5f)));
+        }
+
+        Vector3? debugPointer;
+        CreatureActor debugHeld;
+
+        /// <summary>Herramienta de pruebas: agarra a la primera criatura por un costado y mueve el cursor (dx, dy) píxeles.</summary>
+        public void DebugHold(float dx, float dy)
+        {
+            if (actors.Count == 0 || actors[0] == null) return;
+            debugHeld = actors[0];
+            debugHeld.Ground = Vector2.zero;
+            Vector3 side = Vector3.ProjectOnPlane(cam.transform.right, Vector3.up).normalized;
+            Vector3 sp = cam.WorldToScreenPoint(new Vector3(0f, SurfaceY + 0.8f, 0f) - side * 0.5f);
+            StartDrag(debugHeld, cam.ScreenPointToRay(sp));
+            debugHeld.Grab(holdLift);
+            debugPointer = sp + new Vector3(dx, dy, 0f);
+        }
+
+        /// <summary>Herramienta de pruebas: anota a cuántos píxeles del cursor de prueba quedó el punto agarrado.</summary>
+        public void DebugHeldReport()
+        {
+            if (debugPointer == null || debugHeld == null) return;
+            Vector2 at = debugHeld.Ground - grabOffset;
+            Vector3 sp = cam.WorldToScreenPoint(new Vector3(at.x, SurfaceY + debugHeld.Lift + grabHeight, at.y));
+            Debug.Log($"[Agarre] cursor ({debugPointer.Value.x:0}, {debugPointer.Value.y:0}) · punto agarrado ({sp.x:0}, {sp.y:0}) · cámara a {cam.transform.position.y - SurfaceY:0.00} de alto");
         }
 
         // ------------------------------------------------------------------ UI
@@ -1198,14 +1304,27 @@ namespace CardboardPets.Table
                      : selected != null ? "<b>Esc</b> cerrar la ficha · <b>E</b> editar · escribe arriba para cambiar el nombre"
                      : "<b>Clic</b> agarrar y mover · <b>Doble clic</b> o <b>E</b> editar · <b>Clic der</b> rotar la vista · <b>Clic central</b> o <b>WASD</b> desplazar · <b>Rueda</b> zoom");
 
-            panelRect = new Rect(10, 52, 250, 434 + (RoomLighting.Mode == RoomLighting.TimeMode.Manual ? 78f : 0f));
+            float extra = showTests ? 68f + (RoomLighting.Mode == RoomLighting.TimeMode.Manual ? 78f : 0f) : 0f;
+            // Con la interfaz agrandada puede no entrar entero: el panel se corta antes de la barra de ayuda y se desliza.
+            panelRect = new Rect(10, 52, 250, Mathf.Min((WebBridge.IsWeb ? 386f : 424f) + extra, gs.y - 52f - 56f));
             UiTheme.BeginPanel(ref panelRect, "Sala de estar");
 
             GUILayout.Label($"Criaturas en la mesa: {actors.Count}");
             GUILayout.Label(SaveSystem.HasSaved ? $"<color=#bfe3a8>Guardado automático · {SaveSystem.LastSaved:HH:mm:ss}</color>"
                                                  : "<color=#d8c7a8>Guardado automático activado</color>");
 
-            GUILayout.FlexibleSpace();
+            panelScroll = GUILayout.BeginScrollView(panelScroll, GUIStyle.none, GUI.skin.verticalScrollbar);
+            GUILayout.Label("Crear", UiTheme.Heading);
+            // Hacer una criatura nueva en el taller (parte de un cartón limpio).
+            if (GUILayout.Button("+  Nueva criatura", GUILayout.Height(34))) { SaveNow(); DecorationDraft.Active = false; ShapeStore.Clear(); SceneManager.LoadScene(SceneNames.Recorte); }
+            if (GUILayout.Button("+  Nueva decoración", GUILayout.Height(34))) NewDecoration();
+            if (Event.current.type == EventType.Repaint && GUILayoutUtility.GetLastRect().Contains(Event.current.mousePosition))
+                UiKit.Hint("En cruz (un pino, un hongo) o con base redonda (un cartel, un farol)");
+            if (GUILayout.Button("Importar criatura")) OpenFiles();
+            if (Event.current.type == EventType.Repaint && GUILayoutUtility.GetLastRect().Contains(Event.current.mousePosition))
+                UiKit.Hint("Trae a la mesa una criatura guardada como archivo <b>.scrapling</b>");
+
+            GUILayout.Label("Sala", UiTheme.Heading);
             if (lighting != null && GUILayout.Button(lighting.LampOn ? "Luz de la mesa: encendida  [L]" : "Luz de la mesa: apagada  [L]"))
             {
                 lighting.Toggle();
@@ -1213,40 +1332,30 @@ namespace CardboardPets.Table
             }
             if (Event.current.type == EventType.Repaint && GUILayoutUtility.GetLastRect().Contains(Event.current.mousePosition))
                 UiKit.Hint("Prende o apaga el foco de la mesa (también con el interruptor del fondo de la mesa, o la tecla <b>L</b>)");
-            if (GUILayout.Button($"Hora: {RoomLighting.ModeLabel(RoomLighting.Mode)} ({RoomLighting.HourText(lighting.Hour)})"))
-            {
-                var m = lighting.NextMode();
-                UiKit.Toast("Hora del día: " + RoomLighting.ModeLabel(m), 2f);
-            }
-            if (Event.current.type == EventType.Repaint && GUILayoutUtility.GetLastRect().Contains(Event.current.mousePosition))
-                UiKit.Hint("<b>Real</b>: sigue la hora de tu reloj · <b>Rápida</b>: un día cada 4 minutos · <b>A mano</b>: tú eliges la hora · <b>[N]</b> salta entre día y noche");
-            if (RoomLighting.Mode == RoomLighting.TimeMode.Manual)
-            {
-                float hour = RoomLighting.ManualHour;
-                float newHour = UiTheme.LabeledSlider("Hora", hour, 0f, 24f, RoomLighting.HourText(hour), 48f);
-                if (!Mathf.Approximately(newHour, hour)) lighting.SetManualHour(newHour);
-                GUILayout.BeginHorizontal();
-                if (GUILayout.Button("Día")) lighting.SetManualHour(13f);
-                if (GUILayout.Button("Atardecer")) lighting.SetManualHour(19.5f);
-                if (GUILayout.Button("Noche")) lighting.SetManualHour(23f);
-                GUILayout.EndHorizontal();
-            }
             if (GUILayout.Button(ball == null ? "Sacar la pelota" : "Guardar la pelota"))
             {
                 if (ball == null) SpawnBall(true); else { RemoveBall(true); UiKit.Toast("Pelota guardada"); }
             }
-            if (GUILayout.Button("Importar criatura")) OpenFiles();
-            if (Event.current.type == EventType.Repaint && GUILayoutUtility.GetLastRect().Contains(Event.current.mousePosition))
-                UiKit.Hint("Trae a la mesa una criatura guardada como archivo <b>.scrapling</b>");
-            // Hacer una criatura nueva en el taller (parte de un cartón limpio).
-            if (GUILayout.Button("+  Nueva criatura", GUILayout.Height(34))) { SaveNow(); DecorationDraft.Active = false; ShapeStore.Clear(); SceneManager.LoadScene(SceneNames.Recorte); }
-            if (GUILayout.Button("+  Nueva decoración", GUILayout.Height(34))) NewDecoration();
-            if (Event.current.type == EventType.Repaint && GUILayoutUtility.GetLastRect().Contains(Event.current.mousePosition))
-                UiKit.Hint("Dibuja media silueta y sale una figura en cruz: un pino, un hongo, un cartel...");
-            if (GUILayout.Button("Agregar criatura de prueba")) AddTestCreature();
+
+            if (!WebBridge.IsWeb)                                              // lo de probar no va en la versión para jugar en la web
+            {
+                GUILayout.Space(10);
+                if (GUILayout.Button(showTests ? "▼  Pruebas" : "►  Pruebas")) toggleTests = true;
+                if (Event.current.type == EventType.Repaint && GUILayoutUtility.GetLastRect().Contains(Event.current.mousePosition))
+                    UiKit.Hint("La hora del día y una criatura de muestra, para probar cosas");
+                if (showTests) DrawTestControls();
+            }
+            GUILayout.EndScrollView();                                     // ocupa lo que sobra: "Vaciar" queda abajo
+
+            var tint = GUI.backgroundColor;
+            GUI.backgroundColor = new Color(1f, 0.55f, 0.48f);             // aparte y en rojizo: borra cosas
             if (GUILayout.Button("Vaciar mesa"))
                 UiKit.Confirm("Vaciar la mesa", "Se borran todas las criaturas de la mesa. No se puede deshacer.", "Vaciar", () => { ClearTable(); UiKit.Toast("Mesa vaciada"); });
+            GUI.backgroundColor = tint;
             GUILayout.EndArea();
+
+            // Se pliega al terminar de dibujar: cambiar los controles a mitad de un evento descuadra el diseño de IMGUI.
+            if (toggleTests && Event.current.type == EventType.Repaint) { showTests = !showTests; toggleTests = false; }
 
             DrawCreatureCard(gs, s);
             DrawDecorationCard(gs, s);
@@ -1271,11 +1380,39 @@ namespace CardboardPets.Table
             cursor.Draw(CursorOverCreature && held == null && heldDecoration == null, held != null || heldDecoration != null);
         }
 
+        static bool showTests;                                      // "Pruebas" abierto o plegado (dura mientras se juega)
+        bool toggleTests;
+        Vector2 panelScroll;
+
+        /// <summary>Lo que solo sirve para probar: elegir la hora y sumar una criatura de muestra.</summary>
+        void DrawTestControls()
+        {
+            if (lighting != null && GUILayout.Button($"Hora: {RoomLighting.ModeLabel(RoomLighting.Mode)} ({RoomLighting.HourText(lighting.Hour)})"))
+            {
+                var m = lighting.NextMode();
+                UiKit.Toast("Hora del día: " + RoomLighting.ModeLabel(m), 2f);
+            }
+            if (Event.current.type == EventType.Repaint && GUILayoutUtility.GetLastRect().Contains(Event.current.mousePosition))
+                UiKit.Hint("<b>Real</b>: sigue la hora de tu reloj · <b>Rápida</b>: un día cada 4 minutos · <b>A mano</b>: tú eliges la hora · <b>[N]</b> salta entre día y noche");
+            if (RoomLighting.Mode == RoomLighting.TimeMode.Manual)
+            {
+                float hour = RoomLighting.ManualHour;
+                float newHour = UiTheme.LabeledSlider("Hora", hour, 0f, 24f, RoomLighting.HourText(hour), 48f);
+                if (!Mathf.Approximately(newHour, hour)) lighting.SetManualHour(newHour);
+                GUILayout.BeginHorizontal();
+                if (GUILayout.Button("Día")) lighting.SetManualHour(13f);
+                if (GUILayout.Button("Atardecer")) lighting.SetManualHour(19.5f);
+                if (GUILayout.Button("Noche")) lighting.SetManualHour(23f);
+                GUILayout.EndHorizontal();
+            }
+            if (GUILayout.Button("Agregar criatura de prueba")) AddTestCreature();
+        }
+
         /// <summary>Ficha junto a la criatura elegida con un clic: su nombre (editable), Editar y Borrar.</summary>
         void DrawCreatureCard(Vector2 gs, float s)
         {
             if (selected == null) return;
-            Vector3 sp = cam.WorldToScreenPoint(selected.NameAnchor);
+            Vector3 sp = cam.WorldToScreenPoint(selected.CardAnchor);
             if (sp.z <= 0f) return;
             Vector2 anchor = new Vector2(sp.x / s, (Screen.height - sp.y) / s);
 
@@ -1284,9 +1421,16 @@ namespace CardboardPets.Table
                              Mathf.Clamp(anchor.y - h - 20f, 50f, Mathf.Max(50f, gs.y - h - 70f)), w, h);
             GUI.Box(r, GUIContent.none);
             UiKit.AddBlock(r);
+            cardRect = r;
 
-            var nameRect = new Rect(r.x + 12f, r.y + 12f, w - 24f, 34f);
-            selected.Data.Name = UiTheme.NameField(nameRect, selected.Data.Name, "Ponle un nombre…", 20, "cardName");
+            // La X de la esquina (también se cierra con Esc, con un clic fuera o sola a los pocos segundos).
+            if (closeStyle == null) closeStyle = new GUIStyle(GUI.skin.button) { padding = new RectOffset(0, 0, 0, 0), fontSize = 13, fontStyle = FontStyle.Bold };
+            var close = new Rect(r.xMax - 30f, r.y + 6f, 24f, 24f);
+            if (GUI.Button(close, "X", closeStyle)) { CloseCard(); return; }
+            if (close.Contains(Event.current.mousePosition)) UiKit.Hint("Cerrar la ficha");
+
+            var nameRect = new Rect(r.x + 12f, r.y + 12f, w - 48f, 34f);
+            selected.Data.Name = UiTheme.NameField(nameRect, selected.Data.Name, WebBridge.Safe("Ponle un nombre…"), 20, "cardName");
             if (nameRect.Contains(Event.current.mousePosition)) UiKit.Hint("Escribe para cambiar el nombre");
 
             // Tres iconos: editar, compartir y borrar (la ayuda de cada uno sale en la barra de abajo).
@@ -1295,28 +1439,13 @@ namespace CardboardPets.Table
             var share = new Rect(edit.xMax + 6f, edit.y, bw, 40f);
             var del = new Rect(share.xMax + 6f, edit.y, bw, 40f);
             if (UiKit.IconButton(edit, UiIcon.Pencil, false, "<b>Editar</b>: pintura, accesorios y nombre (o doble clic)", "E")) EditCreature(selected);
-            if (UiKit.IconButton(share, UiIcon.Share, shareMenu, "<b>Compartir</b>: guardar como archivo o copiar el código")) shareMenu = !shareMenu;
+            if (UiKit.IconButton(share, UiIcon.Share, false, WebBridge.IsWeb ? "<b>Compartir</b>: descarga el archivo <b>.scrapling</b> para respaldarla o mandarla"
+                                                                             : "<b>Compartir</b>: guarda la criatura como archivo <b>.scrapling</b> para respaldarla o mandarla")) SaveFile(selected);
             if (UiKit.IconButton(del, UiIcon.Trash, false, "<b>Borrar</b>: se va al cesto y no se puede recuperar"))
             {
                 var target = selected;
-                shareMenu = false;
                 UiKit.Confirm("Borrar a «" + target.Data.Name + "»", "Se va al cesto y no se puede recuperar.", "Borrar", () => TrashCreature(target));
             }
-
-            if (shareMenu) DrawShareMenu(new Rect(share.center.x - 112f, r.yMax + 4f, 224f, 86f));
-        }
-
-        /// <summary>Menú pequeño de compartir: el archivo .scrapling (lo normal) y el código de texto (avanzado).</summary>
-        void DrawShareMenu(Rect m)
-        {
-            GUI.Box(m, GUIContent.none);
-            UiKit.AddBlock(m);
-            var file = new Rect(m.x + 10f, m.y + 10f, m.width - 20f, 30f);
-            var code = new Rect(m.x + 10f, file.yMax + 6f, m.width - 20f, 30f);
-            if (GUI.Button(file, "Guardar archivo")) { SaveFile(selected); shareMenu = false; }
-            if (file.Contains(Event.current.mousePosition)) UiKit.Hint("Guarda la criatura como archivo <b>.scrapling</b> para respaldarla o mandarla");
-            if (GUI.Button(code, "Copiar código de texto")) { CopyCode(selected); shareMenu = false; }
-            if (code.Contains(Event.current.mousePosition)) UiKit.Hint("Copia un texto largo con toda la criatura (se pega desde <b>Importar</b> → <b>Pegar código</b>)");
         }
     }
 }

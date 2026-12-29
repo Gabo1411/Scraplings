@@ -37,7 +37,8 @@ namespace CardboardPets.Table
 
         public static TimeMode Mode
         {
-            get => (TimeMode)Mathf.Clamp(PlayerPrefs.GetInt(ModePref, 0), 0, 2);
+            // En la web no está "Pruebas": la hora es siempre la del reloj (aunque haya quedado otra guardada de antes).
+            get => WebBridge.IsWeb ? TimeMode.Real : (TimeMode)Mathf.Clamp(PlayerPrefs.GetInt(ModePref, 0), 0, 2);
             set { PlayerPrefs.SetInt(ModePref, (int)value); }
         }
 

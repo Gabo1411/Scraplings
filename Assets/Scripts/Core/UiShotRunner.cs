@@ -171,6 +171,16 @@ namespace CardboardPets.Core
             }
         }
 
+        /// <summary>Una criatura con una sola oreja: su punto más alto queda lejos del centro (para probar el agarre).</summary>
+        public static void LopsidedCreature()
+        {
+            if (CreatureStore.Count > 0) return;
+            var shape = new[] { new Vector2(0f, 0f), new Vector2(3f, 0f), new Vector2(3f, 3.2f), new Vector2(2.2f, 2.2f), new Vector2(0f, 2.2f) };
+            if (!PolygonUtils.TryClean(new System.Collections.Generic.List<Vector2>(shape), 0.0005f, 1e-4f, out var clean, out _)) return;
+            var face = CardboardTextures.CreateTinted(Color.HSVToRGB(0.55f, 0.55f, 0.95f), 256, 3);
+            CreatureStore.Add(PolygonUtils.NormalizeToBase(clean, CreatureStore.StandardSize), face, 0.25f, "Oreja");
+        }
+
         /// <summary>Pega el primer accesorio de la bandeja en la criatura (escena de personalizar) y lo deja seleccionado.</summary>
         public static void PlaceAccessory(int count)
         {

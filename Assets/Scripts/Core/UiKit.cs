@@ -4,7 +4,7 @@ using UnityEngine;
 
 namespace CardboardPets.Core
 {
-    public enum UiIcon { Undo, Redo, Brush, Eraser, Picker, Fill, Move, Rotate, Scale, Copy, Trash, Pencil, Plus, Share, Import, Folder, Paste, Heart, Alert, Ball, Dizzy }
+    public enum UiIcon { Undo, Redo, Brush, Eraser, Picker, Fill, Move, Rotate, Scale, Copy, Trash, Pencil, Plus, Share, Import, Folder, Heart, Alert, Ball, Dizzy }
 
     /// <summary>
     /// Piezas de interfaz comunes a todas las escenas (IMGUI): escala ajustable, avisos breves, barra de pistas,
@@ -369,10 +369,6 @@ namespace CardboardPets.Core
                 case UiIcon.Folder:
                     return p => Mathf.Min(Poly(p, new Vector2(0.08f, 0.16f), new Vector2(0.92f, 0.16f), new Vector2(0.92f, 0.70f), new Vector2(0.08f, 0.70f)),
                                           Poly(p, new Vector2(0.08f, 0.66f), new Vector2(0.08f, 0.84f), new Vector2(0.40f, 0.84f), new Vector2(0.50f, 0.70f)));
-                case UiIcon.Paste:
-                    return p => Mathf.Min(Outline(Poly(p, new Vector2(0.20f, 0.08f), new Vector2(0.80f, 0.08f), new Vector2(0.80f, 0.80f), new Vector2(0.20f, 0.80f)), 0.08f),
-                                Mathf.Min(Poly(p, new Vector2(0.34f, 0.72f), new Vector2(0.66f, 0.72f), new Vector2(0.66f, 0.94f), new Vector2(0.34f, 0.94f)),
-                                          Mathf.Min(Cap(p, new Vector2(0.34f, 0.50f), new Vector2(0.66f, 0.50f), 0.035f), Cap(p, new Vector2(0.34f, 0.32f), new Vector2(0.58f, 0.32f), 0.035f))));
                 case UiIcon.Heart:
                     return p => Mathf.Min(Mathf.Min(Disc(p, new Vector2(0.33f, 0.64f), 0.22f), Disc(p, new Vector2(0.67f, 0.64f), 0.22f)),
                                           Poly(p, new Vector2(0.13f, 0.56f), new Vector2(0.87f, 0.56f), new Vector2(0.5f, 0.08f)));
@@ -523,7 +519,7 @@ namespace CardboardPets.Core
             EnsureStyles();
             var minus = new Rect(W - 82f, 8f, 34f, 28f);
             var plus = new Rect(W - 44f, 8f, 34f, 28f);
-            if (GUI.Button(minus, "A−", smallButton)) { UserScale = UserScale - 0.1f; Toast($"Tamaño de la interfaz: {UserScale * 100f:0}%", 1.4f); }
+            if (GUI.Button(minus, WebBridge.Safe("A−"), smallButton)) { UserScale = UserScale - 0.1f; Toast($"Tamaño de la interfaz: {UserScale * 100f:0}%", 1.4f); }
             if (GUI.Button(plus, "A+", smallButton)) { UserScale = UserScale + 0.1f; Toast($"Tamaño de la interfaz: {UserScale * 100f:0}%", 1.4f); }
             if (minus.Contains(Event.current.mousePosition) || plus.Contains(Event.current.mousePosition)) Hint("Tamaño de la interfaz (letra y botones)");
             var all = new Rect(minus.x - 4f, 4f, 84f, 36f);

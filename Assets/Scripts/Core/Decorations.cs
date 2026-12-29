@@ -104,13 +104,76 @@ namespace CardboardPets.Core
     }
 
     /// <summary>
-    /// Una decoración de la mesa (un pino, un hongo...): dos láminas iguales de cartón encastradas en cruz,
-    /// como las maquetas. Queda firme donde se la ponga; se puede mover y girar.
+    /// La geometría de una figura con base: una sola lámina parada sobre un disco de cartón. Se dibuja la figura
+    /// entera y lo de abajo se aplana para que entre en la base.
+    /// </summary>
+    public static class StandeeShape
+    {
+        /// <summary>La banda de abajo (parte del alto) que cuenta como pie.</summary>
+        const float FootBand = 0.06f;
+
+        /// <summary>De dónde a dónde apoya la figura.</summary>
+        public static void Foot(IList<Vector2> poly, out float left, out float right)
+        {
+            Rect b = PolygonUtils.Bounds(poly);
+            float limit = b.yMin + b.height * FootBand;
+            left = float.MaxValue;
+            right = float.MinValue;
+            foreach (var p in poly)
+            {
+                if (p.y > limit) continue;
+                left = Mathf.Min(left, p.x);
+                right = Mathf.Max(right, p.x);
+            }
+        }
+
+        /// <summary>
+        /// Radio de la base, en las unidades de la forma: tapa el pie y acompaña el ancho de la figura.
+        /// </summary>
+        public static float BaseRadius(IList<Vector2> poly)
+        {
+            Rect b = PolygonUtils.Bounds(poly);
+            float unit = Mathf.Max(b.width, b.height, 1e-4f) / DecorationStore.StandardSize;    // así no depende de la escala
+            Foot(poly, out float left, out float right);
+            return Mathf.Max((right - left) * 0.5f + 0.35f * unit, b.width * 0.36f, 0.9f * unit);
+        }
+
+        /// <summary>El disco de la base (antihorario).</summary>
+        public static List<Vector2> Circle(float radius, int points = 36)
+        {
+            var list = new List<Vector2>(points);
+            for (int i = 0; i < points; i++)
+            {
+                float a = i / (float)points * Mathf.PI * 2f;
+                list.Add(new Vector2(Mathf.Cos(a), Mathf.Sin(a)) * radius);
+            }
+            return list;
+        }
+
+        /// <summary>Aplana el pie de un trazo cerrado (sin cambiar su punto de partida ni su sentido).</summary>
+        public static List<Vector2> FlattenFoot(IList<Vector2> stroke)
+        {
+            Rect b = PolygonUtils.Bounds(stroke);
+            float footY = b.yMin + Mathf.Max(0.25f, b.height * 0.05f);
+            var list = new List<Vector2>(stroke.Count);
+            foreach (var p in stroke)
+            {
+                var q = new Vector2(p.x, Mathf.Max(p.y, footY));
+                if (list.Count == 0 || (q - list[list.Count - 1]).sqrMagnitude > 1e-6f) list.Add(q);
+            }
+            return list;
+        }
+    }
+
+    /// <summary>
+    /// Una decoración de la mesa: o dos láminas iguales de cartón encastradas en cruz, como las maquetas (un pino,
+    /// un hongo), o una sola lámina sobre una base redonda (un cartel, un farol). Queda firme donde se la ponga.
     /// </summary>
     public class DecorationData
     {
         public string Id = System.Guid.NewGuid().ToString("N");
-        public Vector2[] Half;              // media silueta: x = distancia al eje, base en y = 0 (ver SymmetricShape)
+        public Vector2[] Half;              // en cruz: media silueta, x = distancia al eje, base en y = 0 (ver SymmetricShape)
+        public Vector2[] Outline;           // con base: la figura entera, x = 0 en el medio del pie, base en y = 0
         public float Thickness = Viewer.ExtrusionViewer.DefaultThickness;
         public bool HasPosition;            // false = recién llegada del taller (se encastra en la mesa)
         public Vector3 Position;
@@ -122,6 +185,14 @@ namespace CardboardPets.Core
         public Color32[] PaintLayer;        // en memoria recién pintada; si no, se lee de LayerPath
         public int PaintLayerSize;
         public string LayerPath;            // PNG de la capa en el guardado (null = no hay)
+
+        /// <summary>¿Una sola lámina sobre una base redonda? (si no, dos en cruz).</summary>
+        public bool Based => Outline != null && Outline.Length >= 3;
+
+        /// <summary>El contorno de la lámina: lo que se ve y lo que se pinta.</summary>
+        public List<Vector2> Silhouette() => Based ? new List<Vector2>(Outline) : SymmetricShape.Full(Half);
+
+        public float BaseRadius => Based ? StandeeShape.BaseRadius(Outline) : 0f;
 
         /// <summary>La capa de pintura editable, o null si nunca se pintó.</summary>
         public Color32[] LoadLayer(out int size)
@@ -197,6 +268,27 @@ namespace CardboardPets.Core
             items.Clear();
         }
 
+        /// <summary>Una figura con base a partir del contorno recortado en el taller.</summary>
+        public static DecorationData FromOutline(IList<Vector2> poly)
+        {
+            Rect b = PolygonUtils.Bounds(poly);
+            float scale = StandardSize / Mathf.Max(b.width, b.height, 1e-4f);
+            StandeeShape.Foot(poly, out float left, out float right);
+            float center = (left + right) * 0.5f;                       // la base va bajo el pie, no bajo lo que sobresalga
+
+            const float snap = 0.08f;                                   // el corte a pulso no deja el pie perfecto
+            var flat = new List<Vector2>(poly.Count);
+            var raw = new List<Vector2>(poly.Count);
+            foreach (var p in poly)
+            {
+                var q = new Vector2((p.x - center) * scale, (p.y - b.yMin) * scale);
+                raw.Add(q);
+                flat.Add(new Vector2(q.x, Mathf.Max(q.y, snap) - snap));
+            }
+            if (!PolygonUtils.TryClean(flat, 0.002f, 0.1f, out var clean, out _)) clean = raw;
+            return new DecorationData { Outline = clean.ToArray(), Yaw = 15f };
+        }
+
         /// <summary>Una decoración nueva a partir de la media silueta del taller, llevada a su tamaño en la mesa.</summary>
         public static DecorationData FromHalf(IList<Vector2> half)
         {
@@ -227,10 +319,12 @@ namespace CardboardPets.Core
     {
         public static bool Active;                                   // el taller está haciendo una decoración (no una criatura)
         public static bool Painting;                                 // la pantalla de pintura trabaja con Piece
+        public static bool ChooseBase;                               // qué se elige en el taller: con base o en cruz
 
         public static DecorationData Piece { get; private set; }
         public static float Side { get; private set; }               // de qué lado de la hoja se cortó (para volver a mostrarla)
         public static Vector2[] CutHalf { get; private set; }        // la media silueta tal como quedó en la hoja
+        public static Vector2[] CutOutline { get; private set; }     // con base: el contorno tal como quedó en la hoja
 
         public static Color32[] Layer { get; private set; }
         public static int Size { get; private set; }
@@ -240,7 +334,7 @@ namespace CardboardPets.Core
         public static bool IsNew => Piece != null && !DecorationStore.Contains(Piece);
 
         /// <summary>El contorno entero de la pieza (lo que se pinta).</summary>
-        public static List<Vector2> Silhouette => SymmetricShape.Full(Piece.Half);
+        public static List<Vector2> Silhouette => Piece.Silhouette();
 
         /// <summary>Una recién cortada en el taller.</summary>
         public static void SetCut(IList<Vector2> half, float side)
@@ -250,6 +344,15 @@ namespace CardboardPets.Core
             Side = side;
             CutHalf = new List<Vector2>(half).ToArray();
             Piece = DecorationStore.FromHalf(half);
+        }
+
+        /// <summary>Una figura con base recién cortada.</summary>
+        public static void SetCutOutline(IList<Vector2> poly)
+        {
+            Clear();
+            Active = true;
+            CutOutline = new List<Vector2>(poly).ToArray();
+            Piece = DecorationStore.FromOutline(poly);
         }
 
         /// <summary>Repintar una que ya está en la mesa (su forma no cambia).</summary>
@@ -293,6 +396,7 @@ namespace CardboardPets.Core
             Piece = null;
             Side = 1f;
             CutHalf = null;
+            CutOutline = null;
             Layer = null;
             Size = 0;
             Final = null;
@@ -309,7 +413,10 @@ namespace CardboardPets.Core
             void OnDestroy() { foreach (var a in Assets) if (a != null) Scenery.Kill(a); }
         }
 
-        /// <summary>Devuelve el objeto con dos hijos: "Part0" (ranura arriba) y "Part1" (ranura abajo, girada 90°).</summary>
+        /// <summary>
+        /// Devuelve el objeto con dos hijos. En cruz: "Part0" (ranura arriba) y "Part1" (ranura abajo, girada 90°).
+        /// Con base: "Part0" es el disco y "Part1" la figura que baja a encastrarse en él.
+        /// </summary>
         public static GameObject Build(DecorationData d, Transform parent, Material edge, Material face, int layer)
         {
             var root = new GameObject("Decoration");
@@ -317,28 +424,47 @@ namespace CardboardPets.Core
             root.layer = layer;
             var owned = root.AddComponent<Owned>();
 
+            var plain = face;
             if (d.Face != null)                       // la misma pintura en las dos láminas y en sus dos caras
             {
                 face = CardboardTextures.PaintedMaterial(d.Face);
                 owned.Assets.Add(face);
             }
-            var area = PolygonUtils.Bounds(SymmetricShape.Full(d.Half));     // el mismo para las dos: la ranura no corre la pintura
+            var area = PolygonUtils.Bounds(d.Silhouette());                  // el mismo para las dos: la ranura no corre la pintura
+
+            if (d.Based)
+            {
+                // El disco acostado, y la figura metida un poco en él (como en una ranura). Se pinta solo el frente.
+                var disc = Part(root, owned, 0, StandeeShape.Circle(d.BaseRadius), d.Thickness, default,
+                                new[] { plain, edge, plain }, layer);
+                disc.localRotation = Quaternion.Euler(90f, 0f, 0f);
+                disc.localPosition = new Vector3(0f, d.Thickness * 0.5f, 0f);
+                var figure = Part(root, owned, 1, d.Silhouette(), d.Thickness, area, new[] { face, edge, plain }, layer);
+                figure.localPosition = new Vector3(0f, d.Thickness * 0.5f, 0f);
+                return root;
+            }
 
             for (int i = 0; i < 2; i++)
             {
-                var go = new GameObject("Part" + i);
-                go.layer = layer;
-                go.transform.SetParent(root.transform, false);
-                go.transform.localRotation = Quaternion.Euler(0f, i * 90f, 0f);
-
                 var poly = SymmetricShape.Slotted(d.Half, i == 0, d.Thickness * 1.03f);
-                var mesh = CardboardMeshBuilder.Build(poly, d.Thickness, uvArea: area);
-                owned.Assets.Add(mesh);
-                go.AddComponent<MeshFilter>().sharedMesh = mesh;
-                go.AddComponent<MeshRenderer>().sharedMaterials = new[] { face, edge, face };
-                go.AddComponent<MeshCollider>().sharedMesh = mesh;
+                var part = Part(root, owned, i, poly, d.Thickness, area, new[] { face, edge, face }, layer);
+                part.localRotation = Quaternion.Euler(0f, i * 90f, 0f);
             }
             return root;
+        }
+
+        static Transform Part(GameObject root, Owned owned, int index, IList<Vector2> poly, float thickness, Rect area,
+                              Material[] materials, int layer)
+        {
+            var go = new GameObject("Part" + index);
+            go.layer = layer;
+            go.transform.SetParent(root.transform, false);
+            var mesh = CardboardMeshBuilder.Build(poly, thickness, uvArea: area);
+            owned.Assets.Add(mesh);
+            go.AddComponent<MeshFilter>().sharedMesh = mesh;
+            go.AddComponent<MeshRenderer>().sharedMaterials = materials;
+            go.AddComponent<MeshCollider>().sharedMesh = mesh;
+            return go.transform;
         }
     }
 }

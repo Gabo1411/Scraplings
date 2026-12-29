@@ -222,10 +222,8 @@ namespace CardboardPets.EditorTools
                 for (int i = 0; i < 60; i++) actor.Tick(1f / 60f);
                 Check("criatura: nombre se desvanece", actor.NameAlpha < 0.01f);
 
-                // Agarre por el punto más alto: la cima de un rectángulo de 3 de alto, a escala 0.5, está a 1.5
+                // La cima de un rectángulo de 3 de alto, a escala 0.5, está a 1.5
                 Check("criatura: altura del punto más alto", Mathf.Abs(actor.TopHeight - 1.5f) < 1e-3f, $"({actor.TopHeight:0.00})");
-                Check("criatura: el punto más alto queda bajo el cursor",
-                      Vector2.Distance(actor.GroundForTop(new Vector2(2f, 1f)), new Vector2(2f, 1f)) < 1e-3f);
 
                 // Accesorios: se crean como hijos de la criatura
                 var heart = AccessoryStore.Add(Star(), "Test");
@@ -1370,7 +1368,7 @@ namespace CardboardPets.EditorTools
                 }
             }
 
-            // ---- Código para compartir criaturas
+            // ---- El contenido de un archivo .scrapling
             {
                 CreatureStore.Clear();
                 AccessoryStore.Restore(new List<AccessoryData>());
@@ -1388,67 +1386,62 @@ namespace CardboardPets.EditorTools
                 var srcLayerPx = (Color32[])src.PaintLayer.Clone();
                 string srcId = src.Id, accId = shareAcc.Id;
 
-                string code = CreatureCode.Encode(src);
-                bool noSpaces = true; foreach (char ch in code) if (char.IsWhiteSpace(ch)) noSpaces = false;
-                Check("código: es un texto sin espacios que empieza con el prefijo", code.StartsWith(CreatureCode.Prefix) && noSpaces, $"({code.Length / 1024} KB)");
+                byte[] code = CreatureCode.EncodeBytes(src);
 
                 // En "otra partida": mesa y bandeja vacías
                 CreatureStore.Clear();
                 AccessoryStore.Restore(new List<AccessoryData>());
-                bool ok = CreatureCode.TryDecode(code, out var c1, out string err1);
-                Check("código: se lee de vuelta", ok && c1 != null, err1);
+                bool ok = CreatureCode.TryDecodeBytes(code, out var c1, out string err1);
+                Check("datos: se lee de vuelta", ok && c1 != null, err1);
                 if (ok)
                 {
                     bool samePoly = c1.Polygon.Length == srcPoly.Count;
                     for (int i = 0; samePoly && i < srcPoly.Count; i++) samePoly = c1.Polygon[i] == srcPoly[i];
-                    Check("código: conserva nombre, grosor y silueta", c1.Name == "Estrella" && Mathf.Abs(c1.Thickness - 0.3f) < 1e-5f && samePoly);
-                    Check("código: es una criatura nueva (otro identificador, sin posición)", c1.Id != srcId && !c1.HasPosition);
+                    Check("datos: conserva nombre, grosor y silueta", c1.Name == "Estrella" && Mathf.Abs(c1.Thickness - 0.3f) < 1e-5f && samePoly);
+                    Check("datos: es una criatura nueva (otro identificador, sin posición)", c1.Id != srcId && !c1.HasPosition);
                     var px = c1.Face.GetPixels32();
                     long diff = 0; for (int i = 0; i < px.Length; i++) diff += Mathf.Abs(px[i].r - srcFacePx[i].r) + Mathf.Abs(px[i].g - srcFacePx[i].g) + Mathf.Abs(px[i].b - srcFacePx[i].b);
                     float meanDiff = diff / (3f * px.Length);
-                    Check("código: la pintura vuelve igual (tamaño y colores)", c1.Face.width == 512 && px.Length == srcFacePx.Length && meanDiff < 3f, $"(diferencia media {meanDiff:0.00})");
+                    Check("datos: la pintura vuelve igual (tamaño y colores)", c1.Face.width == 512 && px.Length == srcFacePx.Length && meanDiff < 3f, $"(diferencia media {meanDiff:0.00})");
                     bool sameLayer = c1.PaintLayer != null && c1.PaintLayerSize == 64 && c1.PaintLayer.Length == srcLayerPx.Length;
                     for (int i = 0; sameLayer && i < srcLayerPx.Length; i++) sameLayer = c1.PaintLayer[i].r == srcLayerPx[i].r && c1.PaintLayer[i].a == srcLayerPx[i].a;
-                    Check("código: la capa de pintura vuelve idéntica (se puede seguir editando)", sameLayer);
-                    Check("código: los accesorios vuelven, colocados igual, y el repetido se comparte",
+                    Check("datos: la capa de pintura vuelve idéntica (se puede seguir editando)", sameLayer);
+                    Check("datos: los accesorios vuelven, colocados igual, y el repetido se comparte",
                           c1.Accessories.Count == 2 && ReferenceEquals(c1.Accessories[0].Data, c1.Accessories[1].Data) && c1.Accessories[0].Data.Id == accId
                           && c1.Accessories[0].Data.Name == "Ojo" && c1.Accessories[0].Data.Face != null
                           && (c1.Accessories[0].Position - placement.Position).sqrMagnitude < 1e-8f && (c1.Accessories[0].Scale - placement.Scale).sqrMagnitude < 1e-8f
                           && Quaternion.Angle(c1.Accessories[0].Rotation, placement.Rotation) < 0.01f);
-                    Check("código: los accesorios que llegan no ensucian la bandeja", AccessoryStore.Library.Count == 0);
+                    Check("datos: los accesorios que llegan no ensucian la bandeja", AccessoryStore.Library.Count == 0);
 
                     // Importarla otra vez en la misma partida reutiliza el accesorio que ya está
                     CreatureStore.AddExisting(c1);
-                    bool ok2 = CreatureCode.TryDecode(code, out var c2, out _);
-                    Check("código: importar de nuevo reutiliza el accesorio existente y da otra criatura", ok2 && ReferenceEquals(c2.Accessories[0].Data, c1.Accessories[0].Data) && c2.Id != c1.Id);
-
-                    // Con texto alrededor y saltos de línea (como llega por chat o correo)
-                    string wrapped = "mira lo que hice:\n" + code.Insert(60, "\r\n  ").Insert(200, "\n") + "\n¡saludos!";
-                    Check("código: se lee aunque venga con texto alrededor y saltos de línea", CreatureCode.TryDecode(wrapped, out var c3, out string err3) && c3 != null && c3.Name == "Estrella", err3);
+                    bool ok2 = CreatureCode.TryDecodeBytes(code, out var c2, out _);
+                    Check("datos: importar de nuevo reutiliza el accesorio existente y da otra criatura", ok2 && ReferenceEquals(c2.Accessories[0].Data, c1.Accessories[0].Data) && c2.Id != c1.Id);
                 }
 
-                // Códigos malos: nunca lanzan excepciones, siempre dan un motivo
-                var bad = new Dictionary<string, string>
+                // Datos malos: nunca lanzan excepciones, siempre dan un motivo
+                var half = new byte[code.Length / 2];
+                System.Array.Copy(code, half, half.Length);
+                var changed = (byte[])code.Clone();
+                for (int i = 300; i < 311; i++) changed[i] ^= 0x5A;
+                var bad = new Dictionary<string, byte[]>
                 {
-                    ["vacío"] = "", ["texto cualquiera"] = "hola, esto no es un código",
-                    ["solo prefijo"] = CreatureCode.Prefix, ["base64 inválido"] = CreatureCode.Prefix + "%%%%",
-                    ["basura"] = CreatureCode.Prefix + "AAAAAAAAAAAAAAAAAAAAAAAA",
-                    ["cortado a la mitad"] = code.Substring(0, code.Length / 2),
-                    ["con un trozo cambiado"] = code.Substring(0, 300) + "QUJDREVGR0g" + code.Substring(311),
+                    ["vacío"] = new byte[0], ["texto cualquiera"] = System.Text.Encoding.UTF8.GetBytes("hola, esto no es una criatura"),
+                    ["basura"] = new byte[24], ["cortado a la mitad"] = half, ["con un trozo cambiado"] = changed,
                 };
                 // Una "bomba": 40 MB de ceros que comprimen a casi nada
                 using (var ms = new System.IO.MemoryStream())
                 {
                     using (var gz = new System.IO.Compression.GZipStream(ms, System.IO.Compression.CompressionLevel.Optimal, true))
                         gz.Write(new byte[40 * 1024 * 1024], 0, 40 * 1024 * 1024);
-                    bad["bomba de compresión"] = CreatureCode.Prefix + System.Convert.ToBase64String(ms.ToArray());
+                    bad["bomba de compresión"] = ms.ToArray();
                 }
                 foreach (var kv in bad)
                 {
                     bool threw = false, accepted = false; string why = null;
-                    try { accepted = CreatureCode.TryDecode(kv.Value, out var junk, out why); }
+                    try { accepted = CreatureCode.TryDecodeBytes(kv.Value, out var junk, out why); }
                     catch (System.Exception) { threw = true; }
-                    Check($"código inválido ({kv.Key}): se rechaza con un motivo y sin errores", !threw && !accepted && !string.IsNullOrEmpty(why), $"({why})");
+                    Check($"datos inválidos ({kv.Key}): se rechazan con un motivo y sin errores", !threw && !accepted && !string.IsNullOrEmpty(why), $"({why})");
                 }
 
                 // ---- Archivos .scrapling
@@ -1466,8 +1459,6 @@ namespace CardboardPets.EditorTools
                           f1 != null && System.IO.Path.GetFileName(f1) == "Mi bichoraro.scrapling", $"({(f1 == null ? "null" : System.IO.Path.GetFileName(f1))})");
                     Check("archivo: no pisa uno existente (agrega un número)", f2 != null && System.IO.Path.GetFileName(f2) == "Mi bichoraro (2).scrapling");
                     Check("archivo: la lista los encuentra", CreatureCode.ListFiles(dirF).Count == 2 && CreatureCode.ListFiles(dirF + "_noexiste").Count == 0);
-                    Check("archivo: pesa menos que el mismo código en texto", new System.IO.FileInfo(f1).Length < CreatureCode.Encode(fc).Length,
-                          $"({new System.IO.FileInfo(f1).Length / 1024} KB contra {CreatureCode.Encode(fc).Length / 1024} KB)");
                     bool okF = CreatureCode.TryLoadFile(f1, out var fl, out string errF);
                     Check("archivo: se lee de vuelta (nombre, capa de pintura, criatura nueva)",
                           okF && fl.Name == "Mi: bicho/raro?" && fl.PaintLayer != null && fl.PaintLayer[5].g == 2 && fl.Id != fc.Id && !fl.HasPosition, errF);
@@ -1561,6 +1552,9 @@ namespace CardboardPets.EditorTools
                     fc.Accessories.Clear();
                     byte[] fromFile = CreatureCode.BuildThumbnailFromFile(withAccFile);
                     Check("archivo viejo: dibujar la vista previa no libera los accesorios que ya existen", fromFile != null && accT.Face != null);
+
+                    int before = CreatureCode.ListFiles(dirF).Count;
+                    Check("archivo: borrarlo lo saca de la lista", CreatureCode.DeleteFile(f2) && !System.IO.File.Exists(f2) && CreatureCode.ListFiles(dirF).Count == before - 1);
 
                     Check("archivo: un nombre vacío o solo de símbolos cae al nombre por defecto",
                           CreatureCode.SafeFileName("  ") == CreatureStore.DefaultName && CreatureCode.SafeFileName("???") == CreatureStore.DefaultName && CreatureCode.SafeFileName(new string('a', 80)).Length == 40);
@@ -1733,6 +1727,69 @@ namespace CardboardPets.EditorTools
                     actor.Footprint(1, out Vector2 c0, out Vector2 c1);
                     Check("decoración: su huella en la mesa es una cruz", DecorationActor.SegmentDistance(a0, a1, c0, c1) == 0f && Vector2.Distance(a0, a1) > 0.2f);
                     Object.DestroyImmediate(root);
+                }
+
+                // Figura con base: una sola lámina, desparejada (un banderín: el palo a la izquierda).
+                {
+                    var corners2 = new[] { new Vector2(1f, 0f), new Vector2(1.6f, 0f), new Vector2(1.6f, 3f), new Vector2(4.6f, 3.8f),
+                                           new Vector2(1.6f, 5f), new Vector2(1f, 5f) };
+                    var drawn = PolygonUtils.Resample(corners2, 0.06f);
+                    var flattened = StandeeShape.FlattenFoot(drawn);
+                    Rect fb = PolygonUtils.Bounds(flattened);
+                    StandeeShape.Foot(flattened, out float fl, out float fr);
+                    Check("con base: se aplana el pie sin cambiar el comienzo del trazo",
+                          Mathf.Abs(fb.yMin - 0.25f) < 1e-3f && Mathf.Abs(flattened[0].x - drawn[0].x) < 1e-3f && fr - fl > 0.55f);
+
+                    bool cleanOk = PolygonUtils.TryClean(flattened, 0.03f, 0.3f, out var cut, out string cutError);
+                    Check("con base: el recorte es válido", cleanOk, cutError);
+                    var data = DecorationStore.FromOutline(cut);
+                    Rect ob = PolygonUtils.Bounds(data.Outline);
+                    StandeeShape.Foot(data.Outline, out float left, out float right);
+                    Check("con base: queda del tamaño de la mesa, apoyada y con el pie en el centro",
+                          data.Based && Mathf.Abs(Mathf.Max(ob.width, ob.height) - DecorationStore.StandardSize) < 0.15f && Mathf.Abs(ob.yMin) < 1e-3f &&
+                          Mathf.Abs(left + right) < 0.1f, $"(pie de {left:0.00} a {right:0.00})");
+                    Check("con base: el disco tapa el pie", data.BaseRadius > (right - left) * 0.5f + 0.2f, $"(radio={data.BaseRadius:0.00})");
+
+                    var root = new GameObject("TestStandeeRoot");
+                    var go = new GameObject("TestStandee");
+                    go.transform.SetParent(root.transform, false);
+                    var actor = go.AddComponent<DecorationActor>();
+                    var mat = CardboardTextures.LitMaterial(null);
+                    data.Yaw = 0f;
+                    actor.Init(data, 2f, 0.5f, mat, mat, false);
+                    var disc = go.transform.Find("Decoration/Part0");
+                    var figure = go.transform.Find("Decoration/Part1");
+                    Bounds discBounds = disc.GetComponent<Renderer>().bounds, figureBounds = figure.GetComponent<Renderer>().bounds;
+                    Check("con base: disco acostado sobre la mesa y la figura de pie encima",
+                          Mathf.Abs(discBounds.min.y - 2f) < 1e-2f && discBounds.size.y < discBounds.size.x * 0.3f &&
+                          Mathf.Abs(discBounds.size.x - discBounds.size.z) < 0.05f && figureBounds.min.y > 2f && figureBounds.min.y < discBounds.max.y,
+                          $"(disco {discBounds.size}, figura desde {figureBounds.min.y:0.000})");
+                    actor.Footprint(1, out Vector2 c0, out Vector2 c1);
+                    actor.Footprint(0, out Vector2 s0, out Vector2 s1);
+                    Check("con base: ocupa el disco y la lámina",
+                          c0 == c1 && Mathf.Abs(actor.Radius(1) - data.BaseRadius * 0.5f) < 1e-4f && s1.x - s0.x > 0.5f && s1.x > -s0.x + 0.3f);
+                    Object.DestroyImmediate(root);
+
+                    DecorationStore.Clear();
+                    DecorationStore.Add(data);
+                    DecorationStore.Add(DecorationStore.FromHalf(new[] { new Vector2(0f, 0f), new Vector2(2f, 1f), new Vector2(0f, 4f) }));
+                    string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "scrap_base_" + System.Guid.NewGuid().ToString("N"));
+                    try
+                    {
+                        SaveSystem.SaveTo(dir);
+                        DecorationStore.Clear();
+                        SaveSystem.LoadFrom(dir);
+                        Check("con base: se guarda y se carga junto a una en cruz",
+                              DecorationStore.Count == 2 && DecorationStore.All[0].Based && DecorationStore.All[0].Outline.Length == data.Outline.Length &&
+                              !DecorationStore.All[1].Based && DecorationStore.All[1].Half.Length == 3);
+                    }
+                    finally { try { System.IO.Directory.Delete(dir, true); } catch { } }
+                    DecorationStore.Clear();
+
+                    DecorationDraft.SetCutOutline(cut);
+                    DecorationDraft.Painting = true;
+                    Check("con base: se pinta su contorno", ActiveWork.IsDecoration && ActiveWork.Shape.Count == DecorationDraft.Piece.Outline.Length);
+                    DecorationDraft.Clear();
                 }
 
                 var flat = new List<Vector2>();

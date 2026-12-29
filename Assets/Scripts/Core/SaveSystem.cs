@@ -18,7 +18,7 @@ namespace CardboardPets.Core
         public static DateTime LastSaved { get; private set; }
         public static bool HasSaved => LastSaved != default;
 
-        public static string DefaultDir => Path.Combine(Application.persistentDataPath, "save");
+        public static string DefaultDir => Path.Combine(WebBridge.DataRoot, "save");
 
         // ------------------------------------------------------------------ Formato en disco
 
@@ -47,7 +47,7 @@ namespace CardboardPets.Core
         [Serializable] class DecorationRecord
         {
             public string id;
-            public Vector2[] half;
+            public Vector2[] half, outline;         // en cruz: la media silueta; con base: la figura entera
             public float thickness, yaw;
             public bool hasPosition;
             public Vector3 position;
@@ -129,7 +129,7 @@ namespace CardboardPets.Core
                     string rev = d.Revision > 0 ? "_r" + d.Revision : "";
                     file.decorations.Add(new DecorationRecord
                     {
-                        id = d.Id, half = d.Half, thickness = d.Thickness, yaw = d.Yaw,
+                        id = d.Id, half = d.Half, outline = d.Outline, thickness = d.Thickness, yaw = d.Yaw,
                         hasPosition = d.HasPosition, position = d.Position, revision = d.Revision,
                         face = WriteTexture(dir, "dec_" + d.Id + rev, d.Face, used),
                         layer = d.Face != null ? WriteLayer(dir, "del_" + d.Id + rev, d.PaintLayer, d.PaintLayerSize, d.LayerPath, used) : "",
@@ -147,6 +147,7 @@ namespace CardboardPets.Core
                     if (!used.Contains(Path.GetFileName(f))) File.Delete(f);
 
                 LastSaved = DateTime.Now;
+                WebBridge.Flush();
                 return true;
             }
             catch (Exception e)
@@ -233,10 +234,11 @@ namespace CardboardPets.Core
                 CreatureStore.Restore(creatures);
                 var decorations = new List<DecorationData>();
                 foreach (var r in file.decorations ?? new List<DecorationRecord>())
-                    if (r.half != null && r.half.Length >= 3)
+                    if ((r.half != null && r.half.Length >= 3) || (r.outline != null && r.outline.Length >= 3))
                         decorations.Add(new DecorationData
                         {
-                            Id = r.id, Half = r.half, Thickness = r.thickness, Yaw = r.yaw,
+                            Id = r.id, Half = r.half, Outline = r.outline != null && r.outline.Length >= 3 ? r.outline : null,
+                            Thickness = r.thickness, Yaw = r.yaw,
                             HasPosition = r.hasPosition, Position = r.position, Revision = r.revision,
                             Face = ReadTexture(dir, r.face),
                             LayerPath = string.IsNullOrEmpty(r.layer) ? null : Path.Combine(dir, r.layer),
@@ -271,7 +273,7 @@ namespace CardboardPets.Core
         public static void DeleteSave(string dir = null)
         {
             dir = dir ?? DefaultDir;
-            try { if (Directory.Exists(dir)) Directory.Delete(dir, true); LastSaved = default; }
+            try { if (Directory.Exists(dir)) Directory.Delete(dir, true); LastSaved = default; WebBridge.Flush(); }
             catch (Exception e) { Debug.LogWarning("[CardboardPets] No se pudo borrar el guardado: " + e.Message); }
         }
     }

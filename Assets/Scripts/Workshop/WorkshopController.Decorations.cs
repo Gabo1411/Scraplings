@@ -6,8 +6,8 @@ using UnityEngine.SceneManagement;
 namespace CardboardPets.Workshop
 {
     /// <summary>
-    /// El taller haciendo una decoración: se dibuja media silueta a un lado de la línea del medio, se refleja en el
-    /// otro y se corta solo esa mitad.
+    /// El taller haciendo una decoración. En cruz: se dibuja media silueta a un lado de la línea del medio, se refleja
+    /// en el otro y se corta solo esa mitad. Con base: se dibuja y se corta la figura entera, y el disco sale solo.
     /// </summary>
     public partial class WorkshopController
     {
@@ -16,7 +16,11 @@ namespace CardboardPets.Workshop
         const float FootTrim = 0.2f;                      // cuánto se aplana el pie
         const float MaxHalf = 6f;                         // para que el reflejo no se salga de la hoja
 
-        bool decorationMode;
+        bool decorationMode;                              // haciendo una decoración (de cualquiera de los dos tipos)
+        bool based;                                       // ...de las de base redonda
+        bool? pendingBased;                               // lo que se acaba de elegir en el panel
+        bool Symmetric => decorationMode && !based;       // media silueta con espejo
+        readonly List<LineRenderer> baseDashes = new List<LineRenderer>();    // cómo va a quedar la base
         float side = 1f;                                  // de qué lado se está dibujando: -1 o +1
         readonly List<Vector2> rawStroke = new List<Vector2>();     // el trazo tal como lo hizo el mouse
         List<Vector2> cutHalf;                            // la media silueta cortada: x = distancia al eje
@@ -35,25 +39,117 @@ namespace CardboardPets.Workshop
             new[] { V(0f, 0f), V(1f, 0f), V(0.7f, 2.8f), V(2.9f, 2.8f), V(2.7f, 4f), V(1.9f, 5f), V(1f, 5.5f), V(0f, 5.7f) },
         };
 
+        static readonly string[] BasePresetNames = { "Cartel", "Farol", "Cactus" };
+
+        // Figuras enteras sobre base: x desde el centro, y = altura sobre el piso.
+        static readonly Vector2[][] BasePresets =
+        {
+            new[] { V(-0.35f, 0f), V(0.35f, 0f), V(0.35f, 2.4f), V(2.4f, 2.4f), V(2.4f, 5f), V(-2.4f, 5f), V(-2.4f, 2.4f), V(-0.35f, 2.4f) },
+            new[] { V(-0.7f, 0f), V(0.7f, 0f), V(0.7f, 0.4f), V(0.25f, 0.7f), V(0.25f, 3.3f), V(0.8f, 3.6f), V(1.1f, 5f), V(1.6f, 5f), V(0.35f, 5.9f),
+                    V(0.35f, 6.4f), V(-0.35f, 6.4f), V(-0.35f, 5.9f), V(-1.6f, 5f), V(-1.1f, 5f), V(-0.8f, 3.6f), V(-0.25f, 3.3f), V(-0.25f, 0.7f),
+                    V(-0.7f, 0.4f) },
+            new[] { V(-0.6f, 0f), V(0.6f, 0f), V(0.6f, 1.9f), V(1.7f, 1.9f), V(2.2f, 2.5f), V(2.2f, 4.3f), V(1.9f, 4.6f), V(1.3f, 4.6f), V(1.1f, 4.3f),
+                    V(1.1f, 3.1f), V(0.6f, 3.1f), V(0.6f, 5.6f), V(0.3f, 6.1f), V(-0.3f, 6.1f), V(-0.6f, 5.6f), V(-0.6f, 2.5f), V(-1.1f, 2.5f),
+                    V(-1.1f, 3.7f), V(-1.4f, 4f), V(-1.9f, 4f), V(-2.2f, 3.7f), V(-2.2f, 1.9f), V(-1.7f, 1.3f), V(-0.6f, 1.3f) },
+        };
+
         static Vector2 V(float x, float y) => new Vector2(x, y);
 
         Vector2 ToSheet(Vector2 half, float onSide) => new Vector2(AxisX + onSide * half.x, half.y);
         Vector3 Reflect(Vector3 p) => new Vector3(2f * AxisX - p.x, p.y, p.z);
 
-        void BuildSymmetryGuides()
+        /// <summary>La línea del piso, la del medio (en cruz) o la base que va saliendo (con base).</summary>
+        void BuildDecorationGuides()
         {
             mirrorStroke = MakeLine("MirrorStroke", new Color(0.18f, 0.12f, 0.1f, 0.45f), 0.055f, -0.3f);
             mirrorFiber = MakeLine("MirrorFiber", new Color(0.98f, 0.84f, 0.60f, 0.75f), 0.17f, -0.33f);
             mirrorTrail = MakeLine("MirrorTrail", new Color(0.17f, 0.10f, 0.05f), 0.08f, -0.35f);
             mirrorCore = MakeLine("MirrorCore", new Color(0.03f, 0.02f, 0.01f), 0.032f, -0.37f);
 
-            Dashed(new Vector2(AxisX, FloorY - 0.3f), new Vector2(AxisX, 4.2f));
+            for (int i = 0; i < 28; i++)
+            {
+                var dash = MakeLine("BaseDash", new Color(0.3f, 0.18f, 0.1f, 0.55f), 0.035f, -0.26f);
+                dash.positionCount = 3;
+                baseDashes.Add(dash);
+            }
+            LayGuides();
+        }
+
+        /// <summary>Las guías del tipo elegido.</summary>
+        void LayGuides()
+        {
+            foreach (var g in guides) Destroy(g);
+            guides.Clear();
+            if (Symmetric) Dashed(new Vector2(AxisX, FloorY - 0.3f), new Vector2(AxisX, 4.2f));
             Dashed(new Vector2(AxisX - 4.5f, FloorY), new Vector2(AxisX + 4.5f, FloorY));
         }
 
         void ShowGuides(bool on)
         {
             foreach (var g in guides) g.SetActive(on);
+        }
+
+        /// <summary>Cambiar entre "en cruz" y "con base" antes de dibujar.</summary>
+        public void SetBased(bool value)
+        {
+            if (!decorationMode || state != State.Draw || value == based) return;
+            based = DecorationDraft.ChooseBase = value;
+            drawing = false;
+            stroke.Clear();
+            rawStroke.Clear();
+            undoneStroke = null;
+            mirrorStroke.positionCount = 0;
+            RefreshStrokeLine(false);
+            LayGuides();
+        }
+
+        /// <summary>El disco punteado bajo la figura: se acomoda y se agranda con lo que se va dibujando.</summary>
+        void UpdateBasePreview()
+        {
+            if (pendingBased.HasValue) { SetBased(pendingBased.Value); pendingBased = null; }
+
+            bool show = based && state != State.Done;
+            foreach (var d in baseDashes) d.gameObject.SetActive(show);
+            if (!show) return;
+
+            var center = new Vector2(AxisX, FloorY);
+            float radius = 1.6f;
+            if (stroke.Count > 2)
+            {
+                Rect b = PolygonUtils.Bounds(stroke);
+                if (b.width > 0.3f && b.height > 0.3f)
+                {
+                    var shape = StandeeShape.FlattenFoot(stroke);
+                    StandeeShape.Foot(shape, out float left, out float right);
+                    center = new Vector2((left + right) * 0.5f, PolygonUtils.Bounds(shape).yMin);
+                    radius = StandeeShape.BaseRadius(shape);
+                }
+            }
+            for (int i = 0; i < baseDashes.Count; i++)
+                for (int k = 0; k < 3; k++)
+                {
+                    float a = (i + k * 0.3f) / baseDashes.Count * Mathf.PI * 2f;
+                    baseDashes[i].SetPosition(k, new Vector3(center.x + Mathf.Cos(a) * radius, center.y + Mathf.Sin(a) * radius * 0.24f, -0.26f));
+                }
+        }
+
+        /// <summary>Al soltar el trazo de una figura con base: lo de abajo se aplana.</summary>
+        void CloseFoot()
+        {
+            var flat = StandeeShape.FlattenFoot(stroke);
+            stroke.Clear();
+            stroke.AddRange(flat);
+        }
+
+        void UseBasePreset(int index)
+        {
+            undoneStroke = null;
+            drawing = false;
+            var pts = new List<Vector2>();
+            foreach (var p in BasePresets[index]) pts.Add(new Vector2(AxisX + p.x, p.y + FloorY));
+            stroke.Clear();
+            stroke.AddRange(PolygonUtils.Resample(pts, strokeSpacing));
+            BeginCut();
         }
 
         void Dashed(Vector2 from, Vector2 to)
@@ -180,11 +276,15 @@ namespace CardboardPets.Workshop
         /// <summary>Volviendo de pintarla: el recorte sigue en la hoja, como quedó.</summary>
         void ShowDecorationCut()
         {
-            side = DecorationDraft.Side;
-            cutHalf = new List<Vector2>(DecorationDraft.CutHalf);
-            var full = SymmetricShape.Full(cutHalf);
-            for (int i = 0; i < full.Count; i++) full[i] = ToSheet(full[i], 1f);
-            cutPolygon = full;
+            if (based) cutPolygon = new List<Vector2>(DecorationDraft.CutOutline);
+            else
+            {
+                side = DecorationDraft.Side;
+                cutHalf = new List<Vector2>(DecorationDraft.CutHalf);
+                var full = SymmetricShape.Full(cutHalf);
+                for (int i = 0; i < full.Count; i++) full[i] = ToSheet(full[i], 1f);
+                cutPolygon = full;
+            }
             SpawnPiece(cutPolygon, false);
             ShowGuides(false);
             precision = -1f;

@@ -8,25 +8,20 @@ using UnityEngine;
 namespace CardboardPets.Core
 {
     /// <summary>
-    /// Código para compartir una criatura: todo lo que la define (forma, grosor, pintura, capa de pintura para poder
-    /// editarla, accesorios y su colocación, nombre) va dentro del propio texto, comprimido y en Base64. No hace falta
-    /// ningún servidor: se copia, se manda por donde se quiera y quien lo recibe lo pega en su mesa y la criatura aparece.
-    /// Formato: "SCRAP1-" + Base64(GZip(datos binarios)).
+    /// El archivo .scrapling: todo lo que define a una criatura (forma, grosor, pintura, capa de pintura para poder editarla,
+    /// accesorios y su colocación, nombre) comprimido con GZip. No hace falta ningún servidor: se manda el archivo y quien lo
+    /// recibe lo importa en su mesa.
     /// </summary>
     public static class CreatureCode
     {
-        public const string Prefix = "SCRAP1-";
         const byte FormatVersion = 3;                       // 2+ = trae una miniatura justo después de la versión (la de 2 se dibujaba mal: se ignora y se rehace)
 
-        // Límites al leer un código ajeno: que uno corrupto o malicioso no pueda agotar la memoria.
+        // Límites al leer un archivo ajeno: que uno corrupto o malicioso no pueda agotar la memoria.
         const int MaxPoints = 4000, MaxTexSide = 2048, MaxAccessories = 64, MaxPlaced = 200, MaxBytes = 32 * 1024 * 1024;
 
-        // ------------------------------------------------------------------ Crear el código
+        // ------------------------------------------------------------------ Escribir
 
-        /// <summary>Convierte una criatura en su código de texto.</summary>
-        public static string Encode(CreatureData c) => Prefix + Convert.ToBase64String(EncodeBytes(c));
-
-        /// <summary>Los datos comprimidos de la criatura (lo que va dentro de un archivo .scrapling o, en Base64, del código).</summary>
+        /// <summary>Los datos comprimidos de la criatura: el contenido de un archivo .scrapling.</summary>
         public static byte[] EncodeBytes(CreatureData c)
         {
             if (c == null) throw new ArgumentNullException(nameof(c));
@@ -84,37 +79,13 @@ namespace CardboardPets.Core
             }
         }
 
-        // ------------------------------------------------------------------ Leer el código
+        // ------------------------------------------------------------------ Leer
 
         /// <summary>
-        /// Lee un código (tolera espacios, saltos de línea y texto alrededor). Si es válido devuelve una criatura NUEVA
-        /// (con otro identificador, sin posición: llega a la mesa con humo) y la bandeja no cambia. Si no, false y el motivo.
-        /// Los accesorios que ya existen aquí (mismo identificador) se reutilizan; los nuevos quedan solo en la criatura.
+        /// Lee el contenido de un archivo .scrapling. Si es válido devuelve una criatura NUEVA (con otro identificador, sin
+        /// posición: llega a la mesa con humo) y la bandeja no cambia. Si no, false y el motivo. Los accesorios que ya existen
+        /// aquí (mismo identificador) se reutilizan; los nuevos quedan solo en la criatura.
         /// </summary>
-        public static bool TryDecode(string text, out CreatureData creature, out string error)
-        {
-            creature = null;
-            error = null;
-            if (string.IsNullOrWhiteSpace(text)) { error = "No hay ningún código copiado."; return false; }
-            int start = text.IndexOf(Prefix, StringComparison.Ordinal);
-            if (start < 0) { error = "Eso no parece un código de Scrapling."; return false; }
-
-            var b64 = new StringBuilder(text.Length - start - Prefix.Length);
-            for (int i = start + Prefix.Length; i < text.Length; i++)
-            {
-                char ch = text[i];
-                if (char.IsWhiteSpace(ch)) continue;
-                if (char.IsLetterOrDigit(ch) || ch == '+' || ch == '/' || ch == '=') b64.Append(ch);
-                else break;                                           // terminó el código (había más texto después)
-            }
-
-            byte[] raw;
-            try { raw = Convert.FromBase64String(b64.ToString()); }
-            catch (FormatException) { error = "El código está incompleto o dañado."; return false; }
-            return TryDecodeBytes(raw, out creature, out error);
-        }
-
-        /// <summary>Igual que TryDecode, pero desde los datos comprimidos (el contenido de un archivo .scrapling).</summary>
         public static bool TryDecodeBytes(byte[] raw, out CreatureData creature, out string error)
         {
             creature = null;
@@ -127,7 +98,7 @@ namespace CardboardPets.Core
                 using (var r = new BinaryReader(new MemoryStream(data), Encoding.UTF8))
                 {
                     byte version = r.ReadByte();
-                    if (version > FormatVersion) { error = "El código es de una versión más nueva del juego."; return false; }
+                    if (version > FormatVersion) { error = "El archivo es de una versión más nueva del juego."; return false; }
                     if (version >= 2) ReadBytes(r);                   // la miniatura no hace falta para crear la criatura
 
                     var c = new CreatureData
@@ -186,7 +157,7 @@ namespace CardboardPets.Core
                 creature = null;
                 error = e is FormatException || e is InvalidDataException || e is EndOfStreamException || e is IOException
                     ? "Los datos están incompletos o dañados."
-                    : "No se pudo leer el código (" + e.GetType().Name + ").";
+                    : "No se pudo leer el archivo (" + e.GetType().Name + ").";
                 return false;
             }
         }
@@ -196,7 +167,7 @@ namespace CardboardPets.Core
         public const string FileExtension = ".scrapling";
 
         /// <summary>Carpeta donde se guardan los archivos .scrapling (dentro de los datos del juego).</summary>
-        public static string DefaultFolder => Path.Combine(Application.persistentDataPath, "criaturas");
+        public static string DefaultFolder => Path.Combine(WebBridge.DataRoot, "criaturas");
 
         /// <summary>Nombre de archivo seguro a partir del nombre de la criatura (sin caracteres que Windows no admite).</summary>
         public static string SafeFileName(string name)
@@ -217,17 +188,57 @@ namespace CardboardPets.Core
             {
                 folder = folder ?? DefaultFolder;
                 Directory.CreateDirectory(folder);
-                string baseName = SafeFileName(c.Name), path = Path.Combine(folder, baseName + FileExtension);
-                for (int n = 2; File.Exists(path); n++) path = Path.Combine(folder, $"{baseName} ({n}){FileExtension}");
-                string tmp = path + ".tmp";
+                string path = FreePath(folder, SafeFileName(c.Name)), tmp = path + ".tmp";
                 File.WriteAllBytes(tmp, EncodeBytes(c));
                 File.Move(tmp, path);
+                WebBridge.Flush();
                 return path;
             }
             catch (Exception e)
             {
                 Debug.LogWarning("[CardboardPets] No se pudo guardar el archivo: " + e.Message);
                 return null;
+            }
+        }
+
+        static string FreePath(string folder, string baseName)
+        {
+            string path = Path.Combine(folder, baseName + FileExtension);
+            for (int n = 2; File.Exists(path); n++) path = Path.Combine(folder, $"{baseName} ({n}){FileExtension}");
+            return path;
+        }
+
+        /// <summary>Copia a la carpeta un archivo .scrapling que viene de fuera (en la web, elegido en el navegador). Devuelve la ruta o null.</summary>
+        public static string AddFile(string fileName, byte[] bytes)
+        {
+            try
+            {
+                Directory.CreateDirectory(DefaultFolder);
+                string path = FreePath(DefaultFolder, SafeFileName(Path.GetFileNameWithoutExtension(fileName)));
+                File.WriteAllBytes(path, bytes);
+                WebBridge.Flush();
+                return path;
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning("[CardboardPets] No se pudo copiar el archivo: " + e.Message);
+                return null;
+            }
+        }
+
+        /// <summary>Borra un archivo .scrapling. Devuelve false si no se pudo.</summary>
+        public static bool DeleteFile(string path)
+        {
+            try
+            {
+                File.Delete(path);
+                WebBridge.Flush();
+                return true;
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning("[CardboardPets] No se pudo borrar el archivo: " + e.Message);
+                return false;
             }
         }
 
@@ -247,7 +258,7 @@ namespace CardboardPets.Core
             return list;
         }
 
-        /// <summary>Lee un archivo .scrapling. Si es válido devuelve una criatura nueva (como TryDecode).</summary>
+        /// <summary>Lee un archivo .scrapling. Si es válido devuelve una criatura nueva (ver TryDecodeBytes).</summary>
         public static bool TryLoadFile(string path, out CreatureData creature, out string error)
         {
             creature = null;
@@ -494,7 +505,7 @@ namespace CardboardPets.Core
             return tex;
         }
 
-        /// <summary>Descomprime con un tope de tamaño (un código malicioso no puede inflarse sin límite).</summary>
+        /// <summary>Descomprime con un tope de tamaño (un archivo malicioso no puede inflarse sin límite).</summary>
         static byte[] Inflate(byte[] raw)
         {
             using (var input = new MemoryStream(raw))

@@ -78,6 +78,23 @@ namespace CardboardPets.Table
         public float NameAlpha { get; private set; }
         /// <summary>Punto del mundo sobre la cabeza, donde se ancla la etiqueta del nombre.</summary>
         public Vector3 NameAnchor => transform.position + Vector3.up * (WorldHeight * Mathf.Max(0.6f, squash) * hoverScale * popScale + 0.35f);
+
+        /// <summary>Donde se cuelga la ficha: sobre su lugar en la mesa, sin seguir saltos ni respiración (los botones no se mueven).</summary>
+        public Vector3 CardAnchor => new Vector3(Ground.x, ctx.SurfaceY + WorldHeight + 0.35f, Ground.y);
+
+        bool attentive;
+        /// <summary>Tiene su ficha abierta: se queda quieta mirando a quien juega (y nadie la empuja ni la derriba).</summary>
+        public bool Attentive
+        {
+            get => attentive;
+            set
+            {
+                if (attentive && !value) idleTimer = Random.Range(0.5f, 1.2f);      // al cerrar la ficha vuelve a deambular
+                attentive = value;
+            }
+        }
+        /// <summary>Cuánto girarse, respecto del frente de la cámara, para mirar hacia ella mientras está atenta.</summary>
+        public float AttentionYaw;
         public static readonly Color HoverColor = new Color(1f, 0.55f, 0.08f);
 
         // salto
@@ -86,7 +103,7 @@ namespace CardboardPets.Table
         bool singleHop;
 
         // dinámica
-        // punto más alto de la silueta: de ahí se "cuelga" la criatura al agarrarla
+        // punto más alto de la silueta: mientras se la sostiene, se balancea alrededor de él
         Vector2 topLocal;
         float heldBlend;
         float squash = 1f, landSquash, roll, yawTurn, hoverScale = 1f, vy;
@@ -243,6 +260,8 @@ namespace CardboardPets.Table
         }
 
         public void SetHeldTarget(Vector2 ground) { heldTarget = ground; }
+        /// <summary>A qué altura de la mesa cuelga mientras se la sostiene.</summary>
+        public void SetHeldLift(float lift) { heldLift = lift; }
 
         /// <summary>0..1 mientras la criatura se está tirando al cesto; -1 si no.</summary>
         public float TrashProgress => CurrentMode == Mode.Trashed ? Mathf.Clamp01(trashT) : -1f;
@@ -559,12 +578,6 @@ namespace CardboardPets.Table
         /// <summary>Altura (mundo) del punto más alto sobre la base de la criatura.</summary>
         public float TopHeight => topLocal.y * worldScale;
 
-        /// <summary>
-        /// Dónde debe quedar la criatura en la mesa para que su punto más alto esté bajo el cursor
-        /// (planeHit = punto del rayo del cursor sobre el plano a la altura de ese punto).
-        /// </summary>
-        public Vector2 GroundForTop(Vector2 planeHit) => planeHit - CameraRight() * (topLocal.x * worldScale);
-
         /// <summary>Suelta la criatura: cae con gravedad y rebota un poco.</summary>
         public void Drop()
         {
@@ -593,7 +606,7 @@ namespace CardboardPets.Table
         bool zzzOn;
 
         /// <summary>Puede empezar a dormirse ahora: está quieta de pie y todavía no se durmió.</summary>
-        public bool CanFallAsleep => CurrentMode == Mode.Idle && !Asleep;
+        public bool CanFallAsleep => CurrentMode == Mode.Idle && !Asleep && !Attentive;
 
         /// <summary>Se duerme: bosteza, se inclina y cae con físicas (de frente o de espaldas, al azar). Despierta con WakeUp.</summary>
         public void FallAsleep()
@@ -901,7 +914,7 @@ namespace CardboardPets.Table
         int visitExcite;
         CreatureActor visitTarget;
 
-        public bool CanStartBehavior => CurrentMode == Mode.Idle && !Asleep && BehaviorCooldown <= 0f && kickTimer < 0f;
+        public bool CanStartBehavior => CurrentMode == Mode.Idle && !Asleep && !Attentive && BehaviorCooldown <= 0f && kickTimer < 0f;
 
         /// <summary>Se agacha, toma impulso y se lanza contra "target" (el choque lo resuelve la mesa con ChargeImpact).</summary>
         public void BeginCharge(CreatureActor target)
@@ -1020,7 +1033,7 @@ namespace CardboardPets.Table
         public bool KickReady;
         float kickTimer = -1f;
 
-        public bool CanKick => (CurrentMode == Mode.Idle || CurrentMode == Mode.Hopping) && !Asleep && KickCooldown <= 0f && kickTimer < 0f;
+        public bool CanKick => (CurrentMode == Mode.Idle || CurrentMode == Mode.Hopping) && !Asleep && !Attentive && KickCooldown <= 0f && kickTimer < 0f;
         public bool IsStanding => CurrentMode == Mode.Idle || CurrentMode == Mode.Hopping || CurrentMode == Mode.Falling || CurrentMode == Mode.Charging;
 
         /// <summary>Se lanza a patear: un saltito hacia la pelota y, a mitad del salto, sale el golpe (KickReady).</summary>
@@ -1101,9 +1114,10 @@ namespace CardboardPets.Table
             squash = 1f + 0.025f * Mathf.Sin(time * 2.4f);
             landSquash = Mathf.MoveTowards(landSquash, 0f, dt * 1.5f);
             Lift = 0f;
-            roll = Mathf.SmoothDamp(roll, 2.5f * Mathf.Sin(time * 1.3f), ref rollVel, 0.15f, Mathf.Infinity, dt);
-            yawTurn = Mathf.SmoothDamp(yawTurn, 0f, ref yawVel, 0.25f, Mathf.Infinity, dt);
+            roll = Mathf.SmoothDamp(roll, attentive ? 0f : 2.5f * Mathf.Sin(time * 1.3f), ref rollVel, 0.15f, Mathf.Infinity, dt);
+            yawTurn = Mathf.SmoothDamp(yawTurn, attentive ? AttentionYaw : 0f, ref yawVel, 0.25f, Mathf.Infinity, dt);
 
+            if (attentive) return;                                       // quieta mientras tiene la ficha abierta (dormida, no se cae)
             if (Asleep) { BeginDrowsy(0.5f); return; }                 // la soltaron dormida: se vuelve a caer
             if (idleTimer <= 0f) StartWander();
         }
@@ -1181,7 +1195,8 @@ namespace CardboardPets.Table
             {
                 Ground = hopTo;
                 Lift = 0f;
-                if (singleHop)
+                if (attentive) { CurrentMode = Mode.Idle; visitExcite = 0; visitTarget = null; }     // termina el salto y se queda
+                else if (singleHop)
                 {
                     if (visitExcite > 0) StartExciteHop();
                     else { CurrentMode = Mode.Idle; idleTimer = Random.Range(1.2f, 3.2f); visitTarget = null; }
@@ -1268,7 +1283,7 @@ namespace CardboardPets.Table
             float sy = Mathf.Max(0.3f, squash * (1f - landSquash));
             float sx = 1f / Mathf.Sqrt(sy);
             visual.localScale = new Vector3(sx * s, sy * s, s);
-            // Agarrada, la criatura cuelga de su punto más alto: el balanceo gira alrededor de ese punto.
+            // Agarrada, la criatura se balancea alrededor de su punto más alto.
             float hb = CurrentMode == Mode.Held ? 1f : 0f;
             heldBlend = dt > 0f ? Mathf.MoveTowards(heldBlend, hb, dt * 7f) : hb;
             Quaternion rot = Quaternion.Euler(lean, 0f, roll);
