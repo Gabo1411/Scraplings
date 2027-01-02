@@ -15,7 +15,7 @@ namespace CardboardPets.Core
         /// sin lazos y con las dos puntas sobre el eje (la de abajo primero).
         /// </summary>
         public static bool TryHalf(IList<Vector2> stroke, float minHalf, float foot, float epsilon, float minArea,
-                                   out List<Vector2> half, out string error)
+                                   out List<Vector2> half, out string error, float minSpan = 1f)
         {
             half = null;
             if (stroke == null || stroke.Count < 4) { error = "El trazo es muy corto."; return false; }
@@ -32,7 +32,7 @@ namespace CardboardPets.Core
             var closed = new List<Vector2> { new Vector2(0f, pts[0].y) };
             closed.AddRange(pts);
             closed.Add(new Vector2(0f, pts[pts.Count - 1].y));
-            if (closed[closed.Count - 1].y - closed[0].y < 1f)
+            if (closed[closed.Count - 1].y - closed[0].y < minSpan)
             {
                 error = "Empezá abajo, junto a la línea del medio, y terminá arriba.";
                 return false;

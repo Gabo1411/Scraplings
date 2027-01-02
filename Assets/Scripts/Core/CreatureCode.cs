@@ -14,7 +14,7 @@ namespace CardboardPets.Core
     /// </summary>
     public static class CreatureCode
     {
-        const byte FormatVersion = 3;                       // 2+ = trae una miniatura justo después de la versión (la de 2 se dibujaba mal: se ignora y se rehace)
+        const byte FormatVersion = 6;                       // 6 = además, las piezas sueltas; 5 = además, los huecos de los accesorios; 2+ = trae una miniatura justo después de la versión (la de 2 se dibujaba mal: se ignora y se rehace); 4+ = termina con la personalidad
 
         // Límites al leer un archivo ajeno: que uno corrupto o malicioso no pueda agotar la memoria.
         const int MaxPoints = 4000, MaxTexSide = 2048, MaxAccessories = 64, MaxPlaced = 200, MaxBytes = 32 * 1024 * 1024;
@@ -30,7 +30,14 @@ namespace CardboardPets.Core
                 using (var gz = new GZipStream(ms, System.IO.Compression.CompressionLevel.Optimal, true))
                 using (var w = new BinaryWriter(gz, Encoding.UTF8))
                 {
-                    w.Write(FormatVersion);
+                    // Sin huecos se sigue escribiendo como la versión 4, que también abren las copias anteriores del juego.
+                    bool anyHoles = false, anyParts = false;
+                    foreach (var p in c.Accessories)
+                    {
+                        if (p.Data?.Holes != null && p.Data.Holes.Count > 0) anyHoles = true;
+                        if (p.Data?.Parts != null && p.Data.Parts.Count > 0) anyParts = true;
+                    }
+                    w.Write(anyParts ? FormatVersion : anyHoles ? (byte)5 : (byte)4);
                     byte[] thumb = null;
                     try { thumb = BuildThumbnail(c); } catch (Exception e) { Debug.LogWarning("[CardboardPets] No se pudo hacer la miniatura: " + e.Message); }
                     WriteBytes(w, thumb ?? new byte[0]);
@@ -74,6 +81,19 @@ namespace CardboardPets.Core
                         w.Write(p.Rotation.x); w.Write(p.Rotation.y); w.Write(p.Rotation.z); w.Write(p.Rotation.w);
                         WriteVec(w, p.Scale);
                     }
+                    w.Write((byte)c.Personality);
+                    if (anyHoles || anyParts)
+                        foreach (var a in unique)
+                        {
+                            w.Write(a.Holes != null ? a.Holes.Count : 0);
+                            if (a.Holes != null) foreach (var h in a.Holes) WritePolygon(w, h);
+                        }
+                    if (anyParts)
+                        foreach (var a in unique)
+                        {
+                            w.Write(a.Parts != null ? a.Parts.Count : 0);
+                            if (a.Parts != null) foreach (var o in a.Parts) WritePolygon(w, o);
+                        }
                 }
                 return ms.ToArray();
             }
@@ -147,6 +167,26 @@ namespace CardboardPets.Core
                         if (Mathf.Abs(rot.x) + Mathf.Abs(rot.y) + Mathf.Abs(rot.z) + Mathf.Abs(rot.w) < 1e-4f) rot = Quaternion.identity;
                         c.Accessories.Add(new PlacedAccessory { Data = pieces[index], Position = pos, Rotation = rot.normalized, Scale = scale });
                     }
+                    if (version >= 4) c.Personality = (Personality)r.ReadByte();   // un valor desconocido se trata como "sin elegir"
+                    if (version >= 5)
+                        foreach (var piece in pieces)
+                        {
+                            int holeCount = r.ReadInt32();
+                            if (holeCount < 0 || holeCount > 64) throw new InvalidDataException("huecos");
+                            var holes = new List<Vector2[]>();
+                            for (int i = 0; i < holeCount; i++) holes.Add(ReadPolygon(r));
+                            // Los que ya existen aquí conservan los suyos.
+                            if (holes.Count > 0 && FindAccessory(piece.Id) != piece) piece.Holes = holes;
+                        }
+                    if (version >= 6)
+                        foreach (var piece in pieces)
+                        {
+                            int partCount = r.ReadInt32();
+                            if (partCount < 0 || partCount > 64) throw new InvalidDataException("piezas");
+                            var others = new List<Vector2[]>();
+                            for (int i = 0; i < partCount; i++) others.Add(ReadPolygon(r));
+                            if (others.Count > 0 && FindAccessory(piece.Id) != piece) piece.Parts = others;
+                        }
                     creature = c;
                     return true;
                 }
@@ -347,11 +387,12 @@ namespace CardboardPets.Core
             // Encuadre: el cuerpo más lo que sobresalga de los accesorios.
             float xMin = body.xMin, xMax = body.xMax, yMin = body.yMin, yMax = body.yMax;
             foreach (var p in pieces)
-                foreach (var v in p.Data.Polygon)
-                {
-                    Vector3 w = p.Position + p.Rotation * Vector3.Scale(new Vector3(v.x, v.y, 0f), p.Scale);
-                    xMin = Mathf.Min(xMin, w.x); xMax = Mathf.Max(xMax, w.x); yMin = Mathf.Min(yMin, w.y); yMax = Mathf.Max(yMax, w.y);
-                }
+                foreach (var outline in p.Data.Outlines())
+                    foreach (var v in outline)
+                    {
+                        Vector3 w = p.Position + p.Rotation * Vector3.Scale(new Vector3(v.x, v.y, 0f), p.Scale);
+                        xMin = Mathf.Min(xMin, w.x); xMax = Mathf.Max(xMax, w.x); yMin = Mathf.Min(yMin, w.y); yMax = Mathf.Max(yMax, w.y);
+                    }
             float span = Mathf.Max(xMax - xMin, yMax - yMin, 1e-3f) * 1.12f;
             Vector2 center = new Vector2((xMin + xMax) * 0.5f, (yMin + yMax) * 0.5f);
             float pixel = span / size;
@@ -375,9 +416,13 @@ namespace CardboardPets.Core
                         }
                         Vector3 local = Quaternion.Inverse(p.Rotation) * new Vector3(q.x - p.Position.x, q.y - p.Position.y, 0f);
                         local = new Vector3(local.x / Mathf.Max(Mathf.Abs(p.Scale.x), 1e-4f), local.y / Mathf.Max(Mathf.Abs(p.Scale.y), 1e-4f), 0f);
-                        var poly = p.Data.Polygon;
-                        if (!Sample(poly, new Vector2(local.x, local.y), out float aEdge)) continue;
-                        Rect ab = PolygonUtils.Bounds(poly);
+                        Vector2[] poly = null;
+                        float aEdge = 0f;
+                        foreach (var outline in p.Data.Outlines())
+                            if (Sample(outline, new Vector2(local.x, local.y), out aEdge)) { poly = outline; break; }
+                        if (poly == null) continue;
+                        if (!PolygonUtils.InMaterial(p.Data.Polygon, p.Data.Parts, p.Data.Holes, new Vector2(local.x, local.y))) continue;
+                        Rect ab = PolygonUtils.Bounds(p.Data.Polygon, p.Data.Parts);
                         float auv = 1f / Mathf.Max(ab.width, ab.height, 1e-4f);
                         col = Shade(p.Data.Face, kraft, rimColor, (local.x - ab.xMin) * auv, (local.y - ab.yMin) * auv, aEdge * Mathf.Max(Mathf.Abs(p.Scale.x), 1e-4f), pixel);
                     }

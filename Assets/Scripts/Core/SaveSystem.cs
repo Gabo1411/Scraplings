@@ -24,6 +24,25 @@ namespace CardboardPets.Core
 
         [Serializable] class PlacedRecord { public string accessoryId; public Vector3 position; public Quaternion rotation; public Vector3 scale; }
 
+        [Serializable] class HoleRecord { public Vector2[] points; }
+
+        [Serializable] class PackItemRecord
+        {
+            public string accessoryId;
+            public Vector2 offset;
+            public float lift;
+            public bool back;
+            public Quaternion rotation;
+            public Vector3 scale;
+        }
+
+        [Serializable] class PackRecord
+        {
+            public string id, name;
+            public Vector2 anchor;
+            public List<PackItemRecord> items = new List<PackItemRecord>();
+        }
+
         [Serializable] class AccessoryRecord
         {
             public string id, name, face;           // face = nombre del PNG ("" = cartón liso)
@@ -31,12 +50,16 @@ namespace CardboardPets.Core
             public Vector2[] polygon;
             public float thickness;
             public bool hidden;                     // ya no está en la bandeja, pero alguna criatura lo lleva puesto
+            public float placeScale;                // tamaño con que se pega (0 en partidas viejas = 1)
+            public List<HoleRecord> holes = new List<HoleRecord>();
+            public List<HoleRecord> parts = new List<HoleRecord>();   // otras piezas sueltas del mismo accesorio
         }
 
         [Serializable] class CreatureRecord
         {
             public string id, name, face, layer;   // layer = PNG de la capa de pintura ("" = no hay)
             public int revision;
+            public int personality;                // 0 = sin elegir (partidas anteriores): la propone la silueta
             public Vector2[] polygon;
             public float thickness;
             public bool hasPosition;
@@ -59,6 +82,8 @@ namespace CardboardPets.Core
         {
             public int version = Version;
             public List<AccessoryRecord> accessories = new List<AccessoryRecord>();
+            public bool examplesGiven;              // los accesorios de ejemplo ya se entregaron
+            public List<PackRecord> packs = new List<PackRecord>();
             public List<CreatureRecord> creatures = new List<CreatureRecord>();
             public List<Color> recentColors = new List<Color>();
             public List<DecorationRecord> decorations = new List<DecorationRecord>();
@@ -93,18 +118,33 @@ namespace CardboardPets.Core
                 var used = new HashSet<string>();
                 var file = new SaveFile();
                 file.recentColors.AddRange(ColorHistory.Recent);
+                file.examplesGiven = AccessoryStore.ExamplesGiven;
 
                 // La bandeja y, además, los accesorios que algún Scrapling lleva puestos aunque ya no estén en la bandeja.
                 var toSave = new List<AccessoryData>(AccessoryStore.Library);
                 foreach (var c in CreatureStore.All)
                     foreach (var p in c.Accessories)
                         if (p.Data != null && !toSave.Contains(p.Data)) toSave.Add(p.Data);
+                foreach (var pack in AccessoryStore.Packs)
+                {
+                    var rec = new PackRecord { id = pack.Id, name = pack.Name, anchor = pack.Anchor };
+                    foreach (var item in pack.Items)
+                    {
+                        if (!toSave.Contains(item.Data)) toSave.Add(item.Data);
+                        rec.items.Add(new PackItemRecord { accessoryId = item.Data.Id, offset = item.Offset, lift = item.Lift, back = item.Back, rotation = item.Rotation, scale = item.Scale });
+                    }
+                    file.packs.Add(rec);
+                }
                 foreach (var a in toSave)
                 {
+                    var holes = new List<HoleRecord>();
+                    if (a.Holes != null) foreach (var h in a.Holes) holes.Add(new HoleRecord { points = h });
                     file.accessories.Add(new AccessoryRecord
                     {
+                        holes = holes,
+                        parts = a.Parts != null ? a.Parts.ConvertAll(o => new HoleRecord { points = o }) : new List<HoleRecord>(),
                         id = a.Id, name = a.Name, polygon = a.Polygon, thickness = a.Thickness,
-                        hidden = !AccessoryStore.InLibrary(a), revision = a.Revision,
+                        hidden = !AccessoryStore.InLibrary(a), revision = a.Revision, placeScale = a.PlaceScale,
                         face = WriteTexture(dir, "acc_" + a.Id + (a.Revision > 0 ? "_r" + a.Revision : ""), a.Face, used),
                     });
                 }
@@ -113,7 +153,7 @@ namespace CardboardPets.Core
                     string rev = c.Revision > 0 ? "_r" + c.Revision : "";
                     var rec = new CreatureRecord
                     {
-                        id = c.Id, name = c.Name, polygon = c.Polygon, thickness = c.Thickness,
+                        id = c.Id, name = c.Name, polygon = c.Polygon, thickness = c.Thickness, personality = (int)c.Personality,
                         hasPosition = c.HasPosition, position = c.Position, revision = c.Revision,
                         face = WriteTexture(dir, "cre_" + c.Id + rev, c.Face, used),
                         layer = WriteLayer(dir, "crl_" + c.Id + rev, c.PaintLayer, c.PaintLayerSize, c.LayerPath, used),
@@ -210,11 +250,32 @@ namespace CardboardPets.Core
                     {
                         Id = r.id, Name = r.name, Polygon = r.polygon, Thickness = r.thickness,
                         Face = ReadTexture(dir, r.face), Revision = r.revision,
+                        PlaceScale = r.placeScale > 0f ? r.placeScale : 1f,
                     };
+                    if (r.holes != null && r.holes.Count > 0)
+                    {
+                        d.Holes = new List<Vector2[]>();
+                        foreach (var h in r.holes) if (h.points != null && h.points.Length >= 3) d.Holes.Add(h.points);
+                    }
+                    if (r.parts != null && r.parts.Count > 0)
+                    {
+                        d.Parts = new List<Vector2[]>();
+                        foreach (var o in r.parts) if (o.points != null && o.points.Length >= 3) d.Parts.Add(o.points);
+                    }
                     if (!r.hidden) accessories.Add(d);           // los ocultos solo sirven para las criaturas que los llevan
                     byId[d.Id] = d;
                 }
                 AccessoryStore.Restore(accessories);
+                AccessoryStore.ExamplesGiven = file.examplesGiven;
+                if (file.packs != null)
+                    foreach (var r in file.packs)
+                    {
+                        var pack = new AccessoryPack { Id = r.id, Name = r.name, Anchor = r.anchor };
+                        foreach (var item in r.items)
+                            if (byId.TryGetValue(item.accessoryId, out var data))
+                                pack.Items.Add(new PackItem { Data = data, Offset = item.offset, Lift = item.lift, Back = item.back, Rotation = item.rotation, Scale = item.scale });
+                        if (pack.Items.Count > 0) AccessoryStore.Packs.Add(pack);
+                    }
 
                 var creatures = new List<CreatureData>();
                 foreach (var r in file.creatures)
@@ -223,7 +284,7 @@ namespace CardboardPets.Core
                     {
                         Id = r.id, Name = r.name, Polygon = r.polygon, Thickness = r.thickness,
                         HasPosition = r.hasPosition, Position = r.position, Face = ReadTexture(dir, r.face),
-                        Revision = r.revision,
+                        Revision = r.revision, Personality = (Personality)r.personality,
                         LayerPath = string.IsNullOrEmpty(r.layer) ? null : Path.Combine(dir, r.layer),
                     };
                     foreach (var p in r.accessories)

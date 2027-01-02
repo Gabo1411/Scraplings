@@ -190,6 +190,17 @@ namespace CardboardPets.Core
                 ed.GetType().GetMethod("AddFromLibrary").Invoke(ed, new object[] { AccessoryStore.Library[i % AccessoryStore.Library.Count] });
         }
 
+        /// <summary>Pega en la criatura el accesorio de la bandeja que tiene ese nombre.</summary>
+        public static void PlaceAccessoryNamed(string name)
+        {
+            var pc = UnityEngine.Object.FindFirstObjectByType(Type.GetType("CardboardPets.Painting.PaintController"));
+            var ed = pc.GetType().GetField("accessories", Any).GetValue(pc);
+            AccessoryData found = null;
+            foreach (var a in AccessoryStore.Library)
+                if (a.Name == name) found = a;                       // el más nuevo, si el nombre se repite
+            if (found != null) ed.GetType().GetMethod("AddFromLibrary").Invoke(ed, new object[] { found });
+        }
+
         /// <summary>Guarda las criaturas de la mesa como archivos .scrapling (para las capturas de la lista de archivos).</summary>
         public static void SaveFiles(int n)
         {
@@ -203,6 +214,35 @@ namespace CardboardPets.Core
             var actors = (System.Collections.IList)tc.GetType().GetField("actors", Any).GetValue(tc);
             for (int i = 0; i < 60; i++) foreach (var a in actors) a.GetType().GetMethod("Tick").Invoke(a, new object[] { 0.05f });
             tc.GetType().GetMethod("Select", Any).Invoke(tc, new[] { actors[0] });
+        }
+
+        /// <summary>Abre "Editar accesorio" con uno de la bandeja (el más nuevo de ese nombre).</summary>
+        public static void EditByName(string name)
+        {
+            var pc = UnityEngine.Object.FindFirstObjectByType(Type.GetType("CardboardPets.Painting.PaintController"));
+            AccessoryData found = null;
+            foreach (var a in AccessoryStore.Library)
+                if (a.Name == name) found = a;
+            if (found != null) pc.GetType().GetMethod("BeginEditAccessory", Any).Invoke(pc, new object[] { found, null });
+        }
+
+        /// <summary>Selecciona en la criatura la pieza pegada de ese accesorio.</summary>
+        public static void SelectPlacedNamed(string name)
+        {
+            var pc = UnityEngine.Object.FindFirstObjectByType(Type.GetType("CardboardPets.Painting.PaintController"));
+            var ed = pc.GetType().GetField("accessories", Any).GetValue(pc);
+            int n = AccessoryStore.Placed.Count;
+            for (int i = 0; i < n; i++)
+                if (AccessoryStore.Placed[i].Data.Name == name) ed.GetType().GetMethod("DebugSelectAt").Invoke(ed, new object[] { i });
+        }
+
+        /// <summary>Duplica el accesorio de la bandeja que tiene ese nombre, como con el botón.</summary>
+        public static void DuplicateByName(string name)
+        {
+            var pc = UnityEngine.Object.FindFirstObjectByType(Type.GetType("CardboardPets.Painting.PaintController"));
+            var ed = pc.GetType().GetField("accessories", Any).GetValue(pc);
+            foreach (var a in AccessoryStore.Library)
+                if (a.Name == name) { ed.GetType().GetMethod("DuplicateInTray", Any).Invoke(ed, new object[] { a }); return; }
         }
 
         /// <summary>Elige un accesorio de la bandeja (se muestran sus acciones).</summary>
@@ -232,7 +272,7 @@ namespace CardboardPets.Core
         {
             foreach (var c in CreatureStore.All)
                 foreach (var p in c.Accessories)
-                    if (p.Data != null && p.Data.Name == name) { AccessoryDraft.BeginEdit(p.Data); Debug.Log("[UiShot] editando accesorio " + name); return; }
+                    if (p.Data != null && p.Data.Name == name) { AccessoryDraft.BeginEdit(p.Data, p); Debug.Log("[UiShot] editando accesorio " + name); return; }
             Debug.LogWarning("[UiShot] no hay un accesorio llamado " + name);
         }
 

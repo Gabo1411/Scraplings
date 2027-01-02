@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.IO;
 using System.Text;
 using CardboardPets.Core;
 using CardboardPets.Painting;
@@ -169,6 +170,113 @@ namespace CardboardPets.EditorTools
                 Check("salto: easeOutBack llega a 1", Mathf.Abs(HopAnimation.EaseOutBack(1f) - 1f) < 1e-5f);
             }
 
+            // 6b) Personalidades
+            {
+                bool complete = Personalities.All.Length == 8;
+                var names = new HashSet<string>();
+                foreach (var p in Personalities.All)
+                    complete &= Personalities.Of(p).Kind == p && names.Add(Personalities.NameOf(p)) && Personalities.Of(p).Habits.Length > 10;
+                Check("personalidad: ocho, cada una con su nombre y sus costumbres", complete);
+
+                Personality Of(int shape) => Personalities.Suggest(SampleShapes.Get(shape));
+                void Suggests(string name, int shape, Personality one, Personality other)
+                {
+                    var got = Of(shape);
+                    var t = SilhouetteTraits.Measure(SampleShapes.Get(shape));
+                    Check("personalidad sugerida: " + name, got == one || got == other, $"({Personalities.NameOf(got)}; puntas={t.Tips}, redondez={t.Roundness:0.00})");
+                }
+                Suggests("una estrella, traviesa o gruñona", 1, Personality.Mischievous, Personality.Grumpy);
+                var triangle = Personalities.Suggest(new List<Vector2> { new(-1, 0), new(1, 0), new(0, 1.7f) });
+                Check("personalidad sugerida: un triángulo, juguetona o tímida", triangle == Personality.Playful || triangle == Personality.Shy, Personalities.NameOf(triangle));
+                Suggests("un círculo, tranquila o dormilona", 5, Personality.Calm, Personality.Sleepy);
+                var square = Personalities.Suggest(new List<Vector2> { new(-1, -1), new(1, -1), new(1, 1), new(-1, 1) });
+                Check("personalidad sugerida: un cuadrado, cariñosa o curiosa", square == Personality.Affectionate || square == Personality.Curious, Personalities.NameOf(square));
+                Check("personalidad: la misma forma recibe siempre la misma", Of(3) == Of(3));
+
+                // Con formas variadas salen las ocho.
+                var seen = new HashSet<Personality>();
+                for (int i = 1; i < SampleShapes.Names.Length; i++)
+                    for (int k = 0; k < 12; k++)
+                    {
+                        var shape = SampleShapes.Get(i);
+                        for (int v = 0; v < shape.Count; v++) shape[v] = new Vector2(shape[v].x * (1f + 0.013f * k), shape[v].y);
+                        seen.Add(Personalities.Suggest(shape));
+                    }
+                Check("personalidad: entre formas distintas salen las ocho", seen.Count == 8, $"({seen.Count})");
+                Check("personalidad: la elegida manda sobre la forma", Personalities.Resolve(Personality.Shy, SampleShapes.Get(1)) == Personality.Shy);
+                Check("personalidad: un número desconocido vale como sin elegir", Personalities.Resolve((Personality)99, SampleShapes.Get(5)) == Of(5));
+
+                // En la mesa: la personalidad cambia cómo salta, huye, se asusta y duerme siestas.
+                var sq = new List<Vector2> { new(-1, 0), new(1, 0), new(1, 2), new(-1, 2) };
+                var ctx = new FakeTable { mat = new Rect(-5f, -3f, 10f, 6f) };
+                var plain = CardboardTextures.LitMaterial(null);
+                CreatureStore.Clear();
+                CreatureActor Make(Personality p)
+                {
+                    var data = CreatureStore.Add(PolygonUtils.NormalizeToBase(sq, CreatureStore.StandardSize), null, 0.25f);
+                    data.Personality = p;
+                    var actor = new GameObject("P" + p).AddComponent<CreatureActor>();
+                    actor.Init(data, ctx, plain, plain, 0.5f);
+                    actor.SpawnAt(Vector2.zero, false);
+                    return actor;
+                }
+                float Highest(CreatureActor actor)
+                {
+                    float top = 0f;
+                    for (int i = 0; i < 3000; i++) { actor.Tick(1f / 60f); top = Mathf.Max(top, actor.Lift); }
+                    return top;
+                }
+                var calm = Make(Personality.Calm); var playful = Make(Personality.Playful);
+                float low = Highest(calm), high = Highest(playful);
+                Check("personalidad: la juguetona salta mucho más alto que la tranquila", high > low * 1.7f, $"({high:0.00} contra {low:0.00})");
+
+                var shy = Make(Personality.Shy);
+                shy.Flee(new Vector2(0.8f, 0f));
+                for (int i = 0; i < 90; i++) shy.Tick(1f / 60f);
+                Check("personalidad: la tímida se aparta", shy.Ground.x < -0.8f, $"(x={shy.Ground.x:0.00})");
+                shy.Grab(1.4f);
+                Check("personalidad: a la tímida la asusta que la levanten", shy.IsStartled);
+                calm.Grab(1.4f);
+                Check("personalidad: a la tranquila, no", !calm.IsStartled);
+
+                var sleepy = Make(Personality.Sleepy);
+                for (int i = 0; i < 5; i++) sleepy.Tick(0.02f);
+                sleepy.Nap(0.5f);
+                Check("siesta: se duerme y queda anotada como siesta", sleepy.Asleep && sleepy.Napping);
+                for (int i = 0; i < 40; i++) sleepy.Tick(0.02f);
+                Check("siesta: despierta sola al terminar", !sleepy.Asleep && !sleepy.Napping);
+                foreach (var actor in new[] { calm, playful, shy, sleepy }) Object.DestroyImmediate(actor.gameObject);
+                CreatureStore.Clear();
+
+                // La personalidad viaja en el archivo .scrapling y los archivos anteriores siguen abriendo.
+                var src = new CreatureData { Name = "Carácter", Polygon = sq.ToArray(), Personality = Personality.Grumpy };
+                var bytes = CreatureCode.EncodeBytes(src);
+                Check("archivo: conserva la personalidad",
+                      CreatureCode.TryDecodeBytes(bytes, out var back, out _) && back.Personality == Personality.Grumpy);
+                var raw = new System.IO.MemoryStream();
+                using (var gz = new System.IO.Compression.GZipStream(new System.IO.MemoryStream(bytes), System.IO.Compression.CompressionMode.Decompress))
+                    gz.CopyTo(raw);
+                var old = raw.ToArray();
+                System.Array.Resize(ref old, old.Length - 1);          // como se escribía antes: versión 3 y sin el último byte
+                old[0] = 3;
+                var packed = new System.IO.MemoryStream();
+                using (var gz = new System.IO.Compression.GZipStream(packed, System.IO.Compression.CompressionLevel.Optimal, true))
+                    gz.Write(old, 0, old.Length);
+                Check("archivo: uno de la versión anterior abre, sin personalidad elegida",
+                      CreatureCode.TryDecodeBytes(packed.ToArray(), out var before, out string why) && before.Personality == Personality.None, why ?? "");
+
+                // Y en la partida guardada.
+                string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "cp_personality_test");
+                CreatureStore.Add(sq, null, 0.25f).Personality = Personality.Mischievous;
+                SaveSystem.SaveTo(dir);
+                CreatureStore.Clear();
+                SaveSystem.LoadFrom(dir);
+                Check("guardado: conserva la personalidad", CreatureStore.Count == 1 && CreatureStore.All[0].Personality == Personality.Mischievous);
+                System.IO.Directory.Delete(dir, true);
+                CreatureStore.Clear();
+                Object.DestroyImmediate(plain);
+            }
+
             // 7) Colección y simulación de una criatura en la mesa (sin escena)
             {
                 CreatureStore.Clear();
@@ -291,8 +399,9 @@ namespace CardboardPets.EditorTools
                 AccessoryDraft.Begin(new List<Vector2> { new(0, 0), new(2, 0), new(2, 2), new(0, 2) });
                 Check("accesorio en curso: misma forma conserva la pintura", ActiveWork.HasPaint);
                 AccessoryDraft.Begin(new List<Vector2> { new(0, 0), new(3, 0), new(3, 3), new(0, 3) });
-                Check("accesorio en curso: otra forma descarta la pintura", !ActiveWork.HasPaint);
+                Check("accesorio en curso: seguir recortando conserva la pintura", ActiveWork.HasPaint);
                 AccessoryDraft.Clear();
+                Check("accesorio en curso: empezar de nuevo la descarta", !ActiveWork.HasPaint);
                 Object.DestroyImmediate(paintTex);
 
                 var painted = AccessoryStore.Add(Star(), "Pintada", CardboardTextures.CreateTinted(Color.red, 64, 1));
@@ -534,17 +643,17 @@ namespace CardboardPets.EditorTools
                       AccessoryDraft.Polygon.Count == acc.Polygon.Length && Mathf.Abs(AccessoryDraft.Thickness - 0.09f) < 1e-5f);
                 SaveSystem.SaveTo(dir);
                 var newFace = CardboardTextures.CreateTinted(Color.red, 64, 7);
-                AccessoryStore.Update(acc, "Espada roja", newFace, 0.09f);
-                Check("repintar: se actualiza el mismo accesorio (nombre, cara, revisión, miniatura)",
-                      AccessoryStore.Library.Count == 1 && acc.Id == id && acc.Name == "Espada roja" && acc.Face == newFace && acc.Revision == 1 && acc.Thumb != null);
+                var edited = AccessoryStore.ApplyEdit(acc, null, "Espada roja", newFace, 0.09f, AccessoryDraft.Polygon, AccessoryDraft.Parts, AccessoryDraft.Holes);
+                Check("repintar: el de la bandeja se reemplaza en su lugar (nombre, cara, miniatura)",
+                      AccessoryStore.Library.Count == 1 && AccessoryStore.Library[0] == edited && edited.Id != id && edited.Name == "Espada roja" && edited.Face == newFace && edited.Thumb != null);
                 AccessoryDraft.Clear();
                 Check("repintar: al terminar el borrador queda limpio", !AccessoryDraft.Active && AccessoryDraft.Editing == null && !AccessoryDraft.HasShape);
                 SaveSystem.SaveTo(dir);
                 Check("repintar: el guardado usa un archivo nuevo y limpia el viejo",
-                      !System.IO.File.Exists(System.IO.Path.Combine(dir, "acc_" + id + ".png")) && System.IO.File.Exists(System.IO.Path.Combine(dir, "acc_" + id + "_r1.png")));
+                      !System.IO.File.Exists(System.IO.Path.Combine(dir, "acc_" + id + ".png")) && System.IO.File.Exists(System.IO.Path.Combine(dir, "acc_" + edited.Id + ".png")));
                 AccessoryStore.Restore(new List<AccessoryData>());
                 SaveSystem.LoadFrom(dir);
-                Check("repintar: tras recargar se conserva", AccessoryStore.Library.Count == 1 && AccessoryStore.Library[0].Name == "Espada roja" && AccessoryStore.Library[0].Revision == 1 && AccessoryStore.Library[0].Face != null);
+                Check("repintar: tras recargar se conserva", AccessoryStore.Library.Count == 1 && AccessoryStore.Library[0].Name == "Espada roja" && AccessoryStore.Library[0].Face != null);
                 AccessoryStore.Restore(new List<AccessoryData>());
                 try { System.IO.Directory.Delete(dir, true); } catch { }
             }
@@ -1155,6 +1264,7 @@ namespace CardboardPets.EditorTools
                 try
                 {
                     var sData = CreatureStore.Add(sPoly, null, 0.25f, "Dormilona");
+                    sData.Personality = Personality.Curious;          // ni asustadiza ni de sueño pesado
                     var sGo = new GameObject("Dormilona");
                     var sA = sGo.AddComponent<CreatureActor>();
                     sA.Init(sData, sCtx, sPlain, sPlain, 0.5f);
@@ -1795,6 +1905,263 @@ namespace CardboardPets.EditorTools
                 var flat = new List<Vector2>();
                 for (int i = 0; i <= 20; i++) flat.Add(new Vector2(0.5f + i * 0.2f, 1f));
                 Check("decoración: rechaza un trazo que no sube", !SymmetricShape.TryHalf(flat, 0.3f, 0.2f, 0.03f, 0.3f, out _, out _));
+            }
+
+            // ---- huecos en accesorios y packs
+            {
+                System.Func<float, float, float, Vector2[]> ring = (cx, cy, r) =>
+                {
+                    var h = new Vector2[24];
+                    for (int i = 0; i < h.Length; i++)
+                    {
+                        float a = i / 24f * Mathf.PI * 2f;
+                        h[i] = new Vector2(cx + Mathf.Cos(a) * r, cy + Mathf.Sin(a) * r);
+                    }
+                    return h;
+                };
+                var box = new List<Vector2> { new(-2, -1), new(2, -1), new(2, 1), new(-2, 1) };
+                var two = new List<Vector2[]> { ring(-1f, 0f, 0.6f), ring(1f, 0f, 0.6f), ring(0f, 0.6f, 0.2f) };
+                var merged = PolygonUtils.Bridge(box, two);
+                var tris = PolygonUtils.Triangulate(merged);
+                float area = 0f, want = Mathf.Abs(PolygonUtils.SignedArea(box));
+                foreach (var h in two) want -= Mathf.Abs(PolygonUtils.SignedArea(h));
+                bool inHole = false;
+                for (int t = 0; t < tris.Length; t += 3)
+                {
+                    Vector2 a = merged[tris[t]], b = merged[tris[t + 1]], c = merged[tris[t + 2]];
+                    area += Mathf.Abs(PolygonUtils.Cross(b - a, c - a)) * 0.5f;
+                    if (!PolygonUtils.InShape(box, two, (a + b + c) / 3f) && Mathf.Abs(PolygonUtils.Cross(b - a, c - a)) > 1e-4f) inHole = true;
+                }
+                Check("huecos: la malla cubre justo el cartón que queda", Mathf.Abs(area - want) < 0.01f && !inHole, $"({area:0.000} de {want:0.000})");
+
+                AccessoryStore.Restore(new List<AccessoryData>());
+                CreatureStore.Clear();
+                AccessoryStore.GiveExamples();
+                var glasses = AccessoryStore.Library[2];
+                Check("huecos: los lentes redondos tienen dos", AccessoryStore.Library.Count == 4 && glasses.Holes != null && glasses.Holes.Count == 2);
+                var outline = new List<Vector2>(glasses.Polygon);
+                var ringG = PolygonUtils.Bridge(outline, glasses.Holes);
+                var trisG = PolygonUtils.Triangulate(ringG);
+                float areaG = 0f, wantG = Mathf.Abs(PolygonUtils.SignedArea(outline));
+                foreach (var h in glasses.Holes) wantG -= Mathf.Abs(PolygonUtils.SignedArea(h));
+                for (int t = 0; t < trisG.Length; t += 3)
+                    areaG += Mathf.Abs(PolygonUtils.Cross(ringG[trisG[t + 1]] - ringG[trisG[t]], ringG[trisG[t + 2]] - ringG[trisG[t]])) * 0.5f;
+                Check("huecos: malla de los lentes redondos", Mathf.Abs(areaG - wantG) < 0.002f, $"({areaG:0.0000} de {wantG:0.0000})");
+
+                var pack = new AccessoryPack { Name = "Cara", Anchor = new Vector2(0.05f, 0.5f) };
+                pack.Items.Add(new PackItem { Data = glasses, Offset = new Vector2(0f, 0.3f), Lift = 0.15f, Scale = Vector3.one * 1.3f });
+                pack.Items.Add(new PackItem { Data = AccessoryStore.Library[3], Offset = new Vector2(0f, -0.4f), Lift = 0.16f, Back = true, Scale = Vector3.one });
+                AccessoryStore.Packs.Add(pack);
+                var thumb = AccessoryThumb.BuildPack(pack);
+                Check("packs: miniatura", thumb != null);
+                AccessoryStore.RemoveFromLibrary(glasses);
+                Check("packs: una pieza borrada de la bandeja sigue en el pack", glasses.Face != null && AccessoryStore.IsInUse(glasses));
+
+                var body = new List<Vector2> { new(-1, 0), new(1, 0), new(1, 2), new(-1, 2) };
+                var wearer = CreatureStore.Add(body, null, 0.25f, "Lentudo");
+                wearer.Accessories.Add(new PlacedAccessory { Data = glasses, Position = new Vector3(0f, 1f, -0.2f), Scale = Vector3.one });
+                var bytes = CreatureCode.EncodeBytes(wearer);
+
+                string dir = Path.Combine(Path.GetTempPath(), "cp_huecos_" + System.Guid.NewGuid().ToString("N"));
+                string wantId = pack.Id;
+                SaveSystem.SaveTo(dir);
+                AccessoryStore.Restore(new List<AccessoryData>());
+                CreatureStore.Clear();
+                SaveSystem.LoadFrom(dir);
+                var back = AccessoryStore.Packs.Count == 1 ? AccessoryStore.Packs[0] : null;
+                Check("guardado: el pack vuelve con sus piezas", back != null && back.Id == wantId && back.Name == "Cara" && back.Items.Count == 2 &&
+                      back.Items[1].Back && Mathf.Abs(back.Items[0].Scale.x - 1.3f) < 1e-4f && Mathf.Abs(back.Anchor.y - 0.5f) < 1e-4f);
+                Check("guardado: los huecos vuelven", back != null && back.Items[0].Data.Holes != null && back.Items[0].Data.Holes.Count == 2);
+                Directory.Delete(dir, true);
+
+                AccessoryStore.Restore(new List<AccessoryData>());
+                CreatureStore.Clear();
+                Check("archivo: los huecos viajan con la criatura", CreatureCode.TryDecodeBytes(bytes, out var got, out var why) &&
+                      got.Accessories.Count == 1 && got.Accessories[0].Data.Holes != null && got.Accessories[0].Data.Holes.Count == 2, why);
+                AccessoryStore.Restore(new List<AccessoryData>());
+            }
+
+            // ---- accesorios de piezas sueltas, huecos en piezas ya hechas y vuelta a la bandeja
+            {
+                AccessoryStore.Restore(new List<AccessoryData>());
+                CreatureStore.Clear();
+                var left = new List<Vector2> { new(-3, 0), new(-2, 0), new(-2.5f, 2) };
+                var right = new[] { new Vector2(2, 0), new Vector2(3, 0), new Vector2(2.5f, 2) };
+                var horns = AccessoryStore.Add(left, "Cuernos", null, 0.1f, null, new List<Vector2[]> { right });
+                Rect hb = PolygonUtils.Bounds(horns.Polygon, horns.Parts);
+                Check("piezas: se centran juntas y conservan su lugar", horns.Parts != null && horns.Parts.Count == 1 &&
+                      Mathf.Abs(hb.width - 1f) < 1e-4f && hb.center.magnitude < 1e-4f &&
+                      PolygonUtils.Bounds(horns.Polygon).xMax < 0f && PolygonUtils.Bounds(horns.Parts[0]).xMin > 0f);
+                var mesh = CardboardMeshBuilder.Build(horns.Polygon, horns.Thickness, parts: horns.Parts);
+                Check("piezas: una sola malla con las dos", mesh.GetIndexCount(0) == 6 && mesh.GetIndexCount(2) == 6 && mesh.GetIndexCount(1) == 36,
+                      $"({mesh.GetIndexCount(0)}, {mesh.GetIndexCount(1)}, {mesh.GetIndexCount(2)})");
+
+                var holePts = new Vector2[8];
+                Vector2 mid = (horns.Parts[0][0] + horns.Parts[0][1] + horns.Parts[0][2]) / 3f;
+                for (int i = 0; i < 8; i++) holePts[i] = mid + new Vector2(Mathf.Cos(i * Mathf.PI / 4f), Mathf.Sin(i * Mathf.PI / 4f)) * 0.03f;
+                horns = AccessoryStore.ApplyEdit(horns, null, "Cuernos", null, horns.Thickness, horns.Polygon, horns.Parts, new List<Vector2[]> { holePts });
+                var holed = CardboardMeshBuilder.Build(horns.Polygon, horns.Thickness, holes: horns.Holes, parts: horns.Parts);
+                float faceArea = 0f;
+                var mv = holed.vertices; var mt = holed.GetTriangles(0);
+                for (int t = 0; t < mt.Length; t += 3) faceArea += Vector3.Cross(mv[mt[t + 1]] - mv[mt[t]], mv[mt[t + 2]] - mv[mt[t]]).magnitude * 0.5f;
+                float wanted = Mathf.Abs(PolygonUtils.SignedArea(horns.Polygon)) + Mathf.Abs(PolygonUtils.SignedArea(horns.Parts[0])) - Mathf.Abs(PolygonUtils.SignedArea(holePts));
+                Check("huecos en una pieza ya hecha: se abren en la que corresponde", Mathf.Abs(faceArea - wanted) < 1e-4f,
+                      $"({faceArea:0.0000} de {wanted:0.0000})");
+
+                var body = new List<Vector2> { new(-1, 0), new(1, 0), new(1, 2), new(-1, 2) };
+                var wearer = CreatureStore.Add(body, null, 0.25f, "Cornudo");
+                wearer.Accessories.Add(new PlacedAccessory { Data = horns, Position = new Vector3(0f, 2f, -0.2f), Scale = Vector3.one });
+                var bytes = CreatureCode.EncodeBytes(wearer);
+
+                string dir = Path.Combine(Path.GetTempPath(), "cp_piezas_" + System.Guid.NewGuid().ToString("N"));
+                AccessoryStore.RemoveFromLibrary(horns);
+                Check("bandeja: quitar un accesorio puesto lo deja en la criatura", !AccessoryStore.InLibrary(horns) && AccessoryStore.IsInUse(horns));
+                Check("bandeja: se puede devolver", AccessoryStore.AddToLibrary(horns) && AccessoryStore.InLibrary(horns) && horns.Thumb != null && !AccessoryStore.AddToLibrary(horns));
+                SaveSystem.SaveTo(dir);
+                AccessoryStore.Restore(new List<AccessoryData>());
+                CreatureStore.Clear();
+                SaveSystem.LoadFrom(dir);
+                var again = AccessoryStore.Library.Count == 1 ? AccessoryStore.Library[0] : null;
+                Check("guardado: vuelven las piezas sueltas y sus huecos", again != null && again.Parts != null && again.Parts.Count == 1 && again.Holes != null && again.Holes.Count == 1);
+                Directory.Delete(dir, true);
+
+                AccessoryStore.Restore(new List<AccessoryData>());
+                CreatureStore.Clear();
+                Check("archivo: las piezas sueltas viajan con la criatura", CreatureCode.TryDecodeBytes(bytes, out var got, out var why) &&
+                      got.Accessories.Count == 1 && got.Accessories[0].Data.Parts != null && got.Accessories[0].Data.Parts.Count == 1 &&
+                      got.Accessories[0].Data.Holes.Count == 1, why);
+                AccessoryStore.Restore(new List<AccessoryData>());
+                CreatureStore.Clear();
+            }
+
+            // ---- recortes libres: huecos, muescas, piezas partidas y miles de casos al azar
+            {
+                static Vector2[] Box(float x0, float y0, float x1, float y1) => new[] { new Vector2(x0, y0), new Vector2(x1, y0), new Vector2(x1, y1), new Vector2(x0, y1) };
+                static float MeshArea(Mesh m)
+                {
+                    var v = m.vertices; var t = m.GetTriangles(0);
+                    float a = 0f;
+                    for (int i = 0; i < t.Length; i += 3) a += Vector3.Cross(v[t[i + 1]] - v[t[i]], v[t[i + 2]] - v[t[i]]).magnitude * 0.5f;
+                    return a;
+                }
+                static int Outer(List<Vector2[]> l) => l.FindAll(p => PolygonUtils.SignedArea(p) > 0f).Count;
+                var square = new List<Vector2[]> { Box(-2, -2, 2, 2) };
+
+                Check("recorte: dentro queda un hueco", PolygonClip.Subtract(square, Box(-1, -1, 1, 1), 0.01f, out var ring) && ring.Count == 2 && Outer(ring) == 1 &&
+                      Mathf.Abs(PolygonClip.Area(ring) - 12f) < 1e-3f);
+                Check("recorte: por el borde queda una muesca", PolygonClip.Subtract(square, Box(1, -0.5f, 3, 0.5f), 0.01f, out var notch) && notch.Count == 1 &&
+                      Mathf.Abs(PolygonClip.Area(notch) - 15f) < 1e-3f);
+                Check("recorte: de lado a lado parte la pieza en dos", PolygonClip.Subtract(square, Box(-0.5f, -3, 0.5f, 3), 0.01f, out var halves) && Outer(halves) == 2 &&
+                      halves.Count == 2 && Mathf.Abs(PolygonClip.Area(halves) - 12f) < 1e-3f);
+                Check("recorte: justo sobre el borde y las esquinas también sale", PolygonClip.Subtract(square, Box(0, -2, 2, 2), 0.01f, out var half) && half.Count == 1 &&
+                      Mathf.Abs(PolygonClip.Area(half) - 8f) < 0.02f, half == null ? "" : $"({half.Count}, {PolygonClip.Area(half):0.000})");
+                Check("recorte: puede llevarse toda la pieza", PolygonClip.Subtract(square, Box(-3, -3, 3, 3), 0.01f, out var none) && none.Count == 0);
+                Check("recorte: lejos no cambia nada", PolygonClip.Subtract(square, Box(5, 5, 6, 6), 0.01f, out var same) && same.Count == 1 && Mathf.Abs(PolygonClip.Area(same) - 16f) < 1e-3f);
+
+                var random = new System.Random(2024);
+                float Rand(float a, float b) => a + (float)random.NextDouble() * (b - a);
+                int cases = 0, broken = 0, wrong = 0, badMesh = 0;
+                float worst = 0f;
+                for (int run = 0; run < 300; run++)
+                {
+                    var shape = new List<Vector2[]> { Box(-4, -3, 4, 3) };
+                    for (int step = 0; step < 6; step++)
+                    {
+                        int n = random.Next(3, 24);
+                        var c = new Vector2(Rand(-4.5f, 4.5f), Rand(-3.5f, 3.5f));
+                        float radius = Rand(0.3f, 2.2f);
+                        var cut = new Vector2[n];
+                        for (int i = 0; i < n; i++)
+                        {
+                            float a = i / (float)n * Mathf.PI * 2f;
+                            cut[i] = c + new Vector2(Mathf.Cos(a), Mathf.Sin(a)) * radius * (step % 2 == 0 ? 1f : Rand(0.4f, 1f));
+                        }
+                        cases++;
+                        if (!PolygonClip.Subtract(shape, cut, 0.02f, out var next)) { broken++; continue; }
+                        // Punto por punto: es cartón lo que ya lo era y no cae dentro del lazo (salvo junto a un borde o en una miga).
+                        for (int k = 0; k < 40; k++)
+                        {
+                            var q = new Vector2(Rand(-4f, 4f), Rand(-3f, 3f));
+                            bool nearEdge = false;
+                            foreach (var l in shape) { PolygonUtils.ClosestPointOnClosed(l, q, out float d); nearEdge |= d < 0.2f; }
+                            { PolygonUtils.ClosestPointOnClosed(cut, q, out float d); nearEdge |= d < 0.2f; }
+                            if (nearEdge) continue;
+                            bool Material(List<Vector2[]> loops) { bool m = false; foreach (var l in loops) if (PolygonUtils.Contains(l, q)) m = !m; return m; }
+                            if (Material(next) != (Material(shape) && !PolygonUtils.Contains(cut, q))) wrong++;
+                        }
+                        shape = next;
+                        var outer = shape.FindAll(l => PolygonUtils.SignedArea(l) > 0f);
+                        if (outer.Count == 0) break;
+                        var holesNow = shape.FindAll(l => PolygonUtils.SignedArea(l) < 0f);
+                        var parts = outer.Count > 1 ? outer.GetRange(1, outer.Count - 1) : null;
+                        var mesh = CardboardMeshBuilder.Build(outer[0], 0.2f, holes: holesNow.Count > 0 ? holesNow : null, parts: parts);
+                        float off = Mathf.Abs(MeshArea(mesh) - PolygonClip.Area(shape));
+                        worst = Mathf.Max(worst, off);
+                        if (off > 0.05f) badMesh++;
+                        Object.DestroyImmediate(mesh);
+                    }
+                }
+                Check("recorte al azar: siempre se puede calcular", broken == 0, $"({broken} de {cases})");
+                Check("recorte al azar: queda exactamente lo que no se cortó", wrong == 0, $"({wrong} puntos mal en {cases} recortes)");
+                Check("recorte al azar: la malla cubre toda la forma, con huecos y piezas sueltas", badMesh == 0, $"({badMesh} mallas mal; la peor difiere {worst:0.000})");
+            }
+
+            // ---- editar un accesorio cambia solo ese, duplicar, y la pintura sigue en su sitio
+            {
+                AccessoryStore.Restore(new List<AccessoryData>());
+                CreatureStore.Clear();
+                var sword = AccessoryStore.Add(Star(), "Aguijón", CardboardTextures.CreateTinted(Color.gray, 64, 2), 0.1f);
+                var body = new List<Vector2> { new(-1, 0), new(1, 0), new(1, 2), new(-1, 2) };
+                var hornet = CreatureStore.Add(body, null, 0.25f, "Hornet");
+                var other = CreatureStore.Add(body, null, 0.25f, "Otra");
+                var onHornet = new PlacedAccessory { Data = sword, Position = new Vector3(1f, 2f, -0.2f), Rotation = Quaternion.Euler(0f, 0f, 90f), Scale = Vector3.one * 2f };
+                hornet.Accessories.Add(onHornet);
+                other.Accessories.Add(new PlacedAccessory { Data = sword, Scale = Vector3.one });
+
+                var piece = onHornet.Clone();
+                AccessoryStore.Placed.Add(piece);
+                Rect was = PolygonUtils.Bounds(sword.Polygon);
+                var keep = new List<Vector2> { new(was.xMin, was.yMin), new(0f, was.yMin), new(0f, was.yMax), new(was.xMin, was.yMax) };
+                var face = CardboardTextures.CreateTinted(Color.red, 64, 3);
+                var mine = AccessoryStore.ApplyEdit(sword, piece, "Aguijón", face, 0.1f, keep, null, null);
+                Rect now = PolygonUtils.Bounds(mine.Polygon);
+                Check("editar: la pieza elegida recibe su propia versión", piece.Data == mine && mine != sword && mine.Id != sword.Id);
+                Check("editar: los demás conservan el original", onHornet.Data == sword && other.Accessories[0].Data == sword && sword.Face != null &&
+                      sword.Polygon.Length > 4 && AccessoryStore.Library.Count == 1 && AccessoryStore.Library[0] == sword);
+                Vector3 before = onHornet.Position + onHornet.Rotation * Vector3.Scale(onHornet.Scale, new Vector3(was.xMin, was.yMin));
+                Vector3 after = piece.Position + piece.Rotation * Vector3.Scale(piece.Scale, new Vector3(now.xMin, now.yMin));
+                Check("editar: lo que queda de la pieza no se mueve", now.center.magnitude < 1e-5f && (before - after).magnitude < 1e-4f, $"({(before - after).magnitude:0.00000})");
+
+                var copy = AccessoryStore.Duplicate(sword);
+                var copy2 = AccessoryStore.Duplicate(copy);
+                Check("duplicar: copia independiente al lado, con nombre propio", AccessoryStore.Library.Count == 3 && AccessoryStore.Library[1] == copy &&
+                      copy.Id != sword.Id && copy.Polygon != sword.Polygon && copy.Face != sword.Face && copy.Thumb != null &&
+                      copy.Name == "Aguijón 2" && copy2.Name == "Aguijón 3", $"({copy.Name}, {copy2.Name})");
+                var changed = AccessoryStore.ApplyEdit(copy, null, "Corto", null, 0.1f, keep, null, null);
+                Check("duplicar: editar la copia no toca el original", AccessoryStore.Library[0] == sword && AccessoryStore.Library[1] == changed && sword.Polygon.Length > 4);
+
+                int inTray = AccessoryStore.Library.Count;
+                var kept = AccessoryStore.SaveCopy(sword, "Aguijón", CardboardTextures.CreateTinted(Color.blue, 64, 4), 0.1f, keep, null, null);
+                Check("guardar en la bandeja: copia de la pieza editada, con nombre propio, sin tocar las demás",
+                      AccessoryStore.Library.Count == inTray + 1 && AccessoryStore.Library[0] == sword && piece.Data == mine && kept != mine &&
+                      kept.Name != "Aguijón" && kept.Name.StartsWith("Aguijón ") && kept.Thumb != null &&
+                      PolygonUtils.Bounds(kept.Polygon).center.magnitude < 1e-5f && Mathf.Abs(PolygonUtils.Bounds(kept.Polygon).width - PolygonUtils.Bounds(mine.Polygon).width) < 1e-5f,
+                      $"({kept.Name})");
+                Check("guardar en la bandeja: una pieza con nombre repetido se distingue", AccessoryStore.AddToLibrary(mine) && mine.Name != "Aguijón" && mine.Name != kept.Name,
+                      $"({mine.Name})");
+
+                const int N = 32;
+                var layer = new Color32[N * N];
+                for (int y = 0; y < N; y++) for (int x = 16; x < N; x++) layer[y * N + x] = new Color32(200, 10, 10, 255);   // mitad derecha pintada
+                var cut = PaintCanvas.Reframe(layer, N, new Rect(0f, 0f, 2f, 2f), new Rect(1f, 0f, 1f, 1f));                 // se recorta la mitad izquierda
+                int painted = 0;
+                for (int y = 0; y < N; y++)                                                                               // (la columna del borde queda suavizada)
+                    for (int x = 1; x < N; x++) if (cut[y * N + x].a == 255 && cut[y * N + x].r == 200) painted++;
+                var bare = PaintCanvas.Reframe(layer, N, new Rect(0f, 0f, 2f, 2f), new Rect(0f, 0f, 0.9f, 0.9f));         // queda solo la zona sin pintar
+                Check("editar: al recortar, la pintura sigue en el mismo lugar del cartón", painted == N * (N - 1) && System.Array.TrueForAll(bare, c => c.a == 0),
+                      $"({painted} de {N * (N - 1)})");
+                AccessoryStore.Restore(new List<AccessoryData>());
+                CreatureStore.Clear();
             }
 
             sb.AppendLine(fails == 0 ? "RESULTADO: todo OK" : $"RESULTADO: {fails} FALLOS");

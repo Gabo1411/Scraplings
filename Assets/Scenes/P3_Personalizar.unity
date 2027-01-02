@@ -249,7 +249,7 @@ MonoBehaviour:
   canvasSize: 1024
   radiusWorld: 0.12
   opacity: 1
-  hardness: 0.7
+  hardness: 1
 --- !u!4 &1675346602
 Transform:
   m_ObjectHideFlags: 0

@@ -16,8 +16,8 @@ namespace CardboardPets.Menu
         enum Page { Main, Options }
         Page page = Page.Main;
 
-        Texture2D shade;
-        GUIStyle bigButton, mediumButton, titleStyle, titleOutline, subtitle, small;
+        Texture2D shade, titleArt;
+        GUIStyle bigButton, mediumButton, subtitle, small;
         float time;
 
         // Entrada y salida con fundido.
@@ -39,11 +39,21 @@ namespace CardboardPets.Menu
             // Sombreado suave arriba y abajo para que el título y los botones se lean sobre la escena.
             shade = Scenery.CreateVignette(new Color(0.04f, 0.025f, 0.015f, 0.8f), 0.55f, 1.15f);
             Cursor.visible = true;
+
+            // El nombre en letras de cartón, el mismo de la cabecera de la página de itch.io (un PNG guardado como bytes,
+            // para que Unity no lo reescale ni lo comprima al importarlo).
+            var art = Resources.Load<TextAsset>("TituloScraplings");
+            if (art != null)
+            {
+                titleArt = new Texture2D(2, 2, TextureFormat.RGBA32, true) { wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Trilinear };
+                titleArt.LoadImage(art.bytes);
+            }
         }
 
         void OnDestroy()
         {
             if (shade != null) Scenery.Kill(shade);
+            if (titleArt != null) Scenery.Kill(titleArt);
         }
 
         void Update()
@@ -65,15 +75,11 @@ namespace CardboardPets.Menu
             if (bigButton != null) return;
             bigButton = new GUIStyle(GUI.skin.button) { fontSize = 26, fontStyle = FontStyle.Bold };
             mediumButton = new GUIStyle(GUI.skin.button) { fontSize = 18, fontStyle = FontStyle.Bold };
-            titleStyle = new GUIStyle(GUI.skin.label) { fontSize = 104, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter, wordWrap = false };
-            titleStyle.normal.textColor = UiTheme.Cream;
-            titleOutline = new GUIStyle(titleStyle);
-            titleOutline.normal.textColor = new Color(0.20f, 0.11f, 0.05f, 1f);
             subtitle = new GUIStyle(GUI.skin.label) { fontSize = 22, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter, richText = true };
             subtitle.normal.textColor = new Color(1f, 0.93f, 0.78f);
             small = new GUIStyle(GUI.skin.label) { fontSize = 13, alignment = TextAnchor.LowerLeft };
             small.normal.textColor = new Color(0.95f, 0.88f, 0.75f, 0.85f);
-            foreach (var st in new[] { titleStyle, titleOutline, subtitle, small }) UiTheme.Uniform(st);       // sin esto el texto se ponía negro al pasar el mouse
+            foreach (var st in new[] { subtitle, small }) UiTheme.Uniform(st);       // sin esto el texto se ponía negro al pasar el mouse
         }
 
         void OnGUI()
@@ -123,7 +129,7 @@ namespace CardboardPets.Menu
             }
         }
 
-        /// <summary>El título arriba al centro, con contorno oscuro, que se mece apenas como un cartel colgado.</summary>
+        /// <summary>El título arriba al centro, que se mece apenas como un cartel colgado.</summary>
         void DrawTitle(Vector2 gs)
         {
             float appear = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((time - 0.5f) / 0.7f));        // baja y aparece un instante después del fundido
@@ -134,12 +140,12 @@ namespace CardboardPets.Menu
             var color = GUI.color;
             GUI.color = new Color(1f, 1f, 1f, appear);
 
-            var tr = new Rect(0f, gs.y * 0.17f - 60f + bob, gs.x, 120f);
-            foreach (var o in new[] { new Vector2(-4, 0), new Vector2(4, 0), new Vector2(0, -4), new Vector2(0, 5), new Vector2(-3, 4), new Vector2(3, 4), new Vector2(-3, -3), new Vector2(3, -3) })
-                GUI.Label(new Rect(tr.x + o.x, tr.y + o.y, tr.width, tr.height), "Scraplings", titleOutline);
-            GUI.Label(tr, "Scraplings", titleStyle);
+            float w = Mathf.Min(760f, gs.x * 0.86f);
+            float h = titleArt != null ? w * titleArt.height / titleArt.width : 120f;
+            var tr = new Rect((gs.x - w) * 0.5f, gs.y * 0.17f - h * 0.5f + bob, w, h);
+            if (titleArt != null) GUI.DrawTexture(tr, titleArt, ScaleMode.ScaleToFit, true);
 
-            var sr = new Rect(0f, tr.yMax - 8f, gs.x, 34f);
+            var sr = new Rect(0f, tr.yMax - 4f, gs.x, 34f);
             GUI.Label(new Rect(sr.x + 1.5f, sr.y + 2f, sr.width, sr.height), "criaturas de cartón hechas a mano", OutlineSmall());
             GUI.Label(sr, "criaturas de cartón hechas a mano", subtitle);
 

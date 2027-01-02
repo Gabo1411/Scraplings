@@ -293,6 +293,152 @@ namespace CardboardPets.Core
             return r;
         }
 
+        // ---------------------------------------------------------------- Huecos
+
+        public static bool SegmentsCross(Vector2 a, Vector2 b, Vector2 c, Vector2 d) => SegmentIntersect(a, b, c, d, out _);
+
+        public static bool Contains(IList<Vector2> poly, Vector2 q)
+        {
+            bool inside = false;
+            for (int i = 0, n = poly.Count, j = n - 1; i < n; j = i++)
+            {
+                Vector2 a = poly[i], b = poly[j];
+                if ((a.y > q.y) != (b.y > q.y) && q.x < (b.x - a.x) * (q.y - a.y) / (b.y - a.y) + a.x) inside = !inside;
+            }
+            return inside;
+        }
+
+        /// <summary>¿El punto cae en el material? (dentro del contorno y fuera de todos los huecos).</summary>
+        public static bool InShape(IList<Vector2> outline, IList<Vector2[]> holes, Vector2 q)
+        {
+            if (!Contains(outline, q)) return false;
+            if (holes != null)
+                foreach (var h in holes) if (Contains(h, q)) return false;
+            return true;
+        }
+
+        /// <summary>¿El punto cae en el cartón de una forma de varias piezas y huecos? (dentro de una cantidad impar de lazos).</summary>
+        public static bool InMaterial(IList<Vector2> outline, IList<Vector2[]> parts, IList<Vector2[]> holes, Vector2 q)
+        {
+            bool inside = Contains(outline, q);
+            if (parts != null) foreach (var part in parts) if (Contains(part, q)) inside = !inside;
+            if (holes != null) foreach (var h in holes) if (Contains(h, q)) inside = !inside;
+            return inside;
+        }
+
+        /// <summary>
+        /// Une cada hueco al contorno con un puente de ancho cero, para poder triangular todo como un solo polígono.
+        /// </summary>
+        public static List<Vector2> Bridge(IList<Vector2> outline, IList<Vector2[]> holes)
+        {
+            var ring = new List<Vector2>(outline);
+            if (holes == null || holes.Count == 0) return ring;
+
+            var pending = new List<List<Vector2>>();
+            foreach (var h in holes)
+            {
+                var list = new List<Vector2>(h);
+                if (SignedArea(list) > 0f) list.Reverse();              // los huecos van en sentido horario
+                pending.Add(list);
+            }
+            pending.Sort((a, b) => Bounds(b).xMax.CompareTo(Bounds(a).xMax));
+
+            var used = new List<Vector2>();
+            while (pending.Count > 0)
+            {
+                var hole = pending[0];
+                var pairs = new List<(float d, int h, int r)>();
+                for (int r = 0; r < ring.Count; r++)
+                {
+                    if (used.Contains(ring[r])) continue;
+                    for (int h = 0; h < hole.Count; h++) pairs.Add(((hole[h] - ring[r]).sqrMagnitude, h, r));
+                }
+                pairs.Sort((x, y) => x.d.CompareTo(y.d));
+
+                bool joined = false;
+                foreach (var (_, h, r) in pairs)
+                {
+                    Vector2 a = hole[h], b = ring[r];
+                    if (!Clear(a, b, ring) || !InShape(outline, holes, (a + b) * 0.5f)) continue;
+                    bool free = true;
+                    foreach (var other in pending) if (!Clear(a, b, other)) { free = false; break; }
+                    if (!free) continue;
+
+                    var splice = new List<Vector2>(hole.Count + 2);
+                    for (int k = 0; k <= hole.Count; k++) splice.Add(hole[(h + k) % hole.Count]);
+                    splice.Add(b);
+                    ring.InsertRange(r + 1, splice);
+                    used.Add(a); used.Add(b);
+                    joined = true;
+                    break;
+                }
+                pending.RemoveAt(0);
+                if (!joined) Debug.LogWarning("[CardboardPets] No se pudo abrir un hueco de la pieza.");
+            }
+            return ring;
+        }
+
+        /// <summary>El segmento no cruza ningún lado ni pasa por otro vértice.</summary>
+        static bool Clear(Vector2 a, Vector2 b, IList<Vector2> poly)
+        {
+            for (int i = 0, n = poly.Count; i < n; i++)
+            {
+                Vector2 c = poly[i];
+                if (SegmentIntersect(a, b, c, poly[(i + 1) % n], out _)) return false;
+                if (c != a && c != b && DistanceToSegment(c, a, b) < 1e-5f) return false;
+            }
+            return true;
+        }
+
+        /// <summary>Los límites de una forma de una o varias piezas.</summary>
+        public static Rect Bounds(IList<Vector2> outline, IList<Vector2[]> parts)
+        {
+            Rect b = Bounds(outline);
+            if (parts != null)
+                foreach (var part in parts)
+                {
+                    Rect o = Bounds(part);
+                    b = Rect.MinMaxRect(Mathf.Min(b.xMin, o.xMin), Mathf.Min(b.yMin, o.yMin), Mathf.Max(b.xMax, o.xMax), Mathf.Max(b.yMax, o.yMax));
+                }
+            return b;
+        }
+
+        /// <summary>Distancia a la pieza más cercana (0 dentro de cualquiera).</summary>
+        public static float DistanceToShape(IList<Vector2> outline, IList<Vector2[]> parts, Vector2 q)
+        {
+            float d = DistanceToPolygon(outline, q);
+            if (parts != null)
+                foreach (var part in parts) d = Mathf.Min(d, DistanceToPolygon(part, q));
+            return d;
+        }
+
+        /// <summary>Como NormalizeToBase, pero con todas las piezas y los huecos juntos: conservan su lugar entre sí.</summary>
+        public static List<Vector2> NormalizeShapeToBase(IList<Vector2> outline, IList<Vector2[]> holes, IList<Vector2[]> parts, float targetSize,
+                                                         out List<Vector2[]> outHoles, out List<Vector2[]> outParts)
+        {
+            Rect b = Bounds(outline, parts);
+            float scale = targetSize / Mathf.Max(b.width, b.height, 1e-4f);
+            System.Func<Vector2, Vector2> map = v => new Vector2((v.x - b.center.x) * scale, (v.y - b.yMin) * scale);
+            outHoles = MapHoles(holes, map);
+            outParts = MapHoles(parts, map);
+            var list = new List<Vector2>(outline.Count);
+            foreach (var v in outline) list.Add(map(v));
+            return list;
+        }
+
+        public static List<Vector2[]> MapHoles(IList<Vector2[]> holes, System.Func<Vector2, Vector2> map)
+        {
+            if (holes == null || holes.Count == 0) return null;
+            var r = new List<Vector2[]>(holes.Count);
+            foreach (var h in holes)
+            {
+                var m = new Vector2[h.Length];
+                for (int i = 0; i < h.Length; i++) m[i] = map(h[i]);
+                r.Add(m);
+            }
+            return r;
+        }
+
         // ---------------------------------------------------------------- Triangulación
 
         static bool PointInTriangle(Vector2 p, Vector2 a, Vector2 b, Vector2 c)
@@ -327,6 +473,7 @@ namespace CardboardPets.Core
                     {
                         int iq = idx[q];
                         if (iq == i0 || iq == i1 || iq == i2) continue;
+                        if (poly[iq] == a || poly[iq] == b || poly[iq] == c) continue;     // el otro borde de un puente
                         if (PointInTriangle(poly[iq], a, b, c)) { blocked = true; break; }
                     }
                     if (blocked) continue;

@@ -4,7 +4,7 @@ using UnityEngine;
 
 namespace CardboardPets.Core
 {
-    public enum UiIcon { Undo, Redo, Brush, Eraser, Picker, Fill, Move, Rotate, Scale, Copy, Trash, Pencil, Plus, Share, Import, Folder, Heart, Alert, Ball, Dizzy }
+    public enum UiIcon { Undo, Redo, Brush, Eraser, Picker, Fill, Move, Rotate, Scale, Copy, Trash, Pencil, Plus, Save, Import, Folder, Heart, Alert, Ball, Dizzy }
 
     /// <summary>
     /// Piezas de interfaz comunes a todas las escenas (IMGUI): escala ajustable, avisos breves, barra de pistas,
@@ -355,13 +355,16 @@ namespace CardboardPets.Core
                                 Mathf.Min(Cap(p, new Vector2(0.16f, 0.82f), new Vector2(0.84f, 0.82f), 0.045f), Cap(p, new Vector2(0.40f, 0.90f), new Vector2(0.60f, 0.90f), 0.04f)));
                 case UiIcon.Pencil:
                     return p => Mathf.Min(Cap(p, new Vector2(0.78f, 0.78f), new Vector2(0.38f, 0.38f), 0.095f), Poly(p, new Vector2(0.28f, 0.28f), new Vector2(0.45f, 0.27f), new Vector2(0.27f, 0.45f)));
-                case UiIcon.Share:
+                case UiIcon.Save:
+                    // Un disquete: el cuerpo con la esquina cortada, el hueco de arriba con su pestaña y la etiqueta.
+                    return p =>
                     {
-                        // Tres puntos unidos: el icono de compartir de siempre.
-                        Vector2 a = new Vector2(0.24f, 0.5f), b = new Vector2(0.76f, 0.80f), c = new Vector2(0.76f, 0.20f);
-                        return p => Mathf.Min(Mathf.Min(Disc(p, a, 0.13f), Disc(p, b, 0.13f)), Mathf.Min(Disc(p, c, 0.13f),
-                                    Mathf.Min(Cap(p, a, b, 0.04f), Cap(p, a, c, 0.04f))));
-                    }
+                        float body = Poly(p, new Vector2(0.12f, 0.12f), new Vector2(0.88f, 0.12f), new Vector2(0.88f, 0.71f), new Vector2(0.71f, 0.88f), new Vector2(0.12f, 0.88f));
+                        float shutter = Poly(p, new Vector2(0.28f, 0.60f), new Vector2(0.68f, 0.60f), new Vector2(0.68f, 0.90f), new Vector2(0.28f, 0.90f));
+                        float tab = Poly(p, new Vector2(0.52f, 0.66f), new Vector2(0.62f, 0.66f), new Vector2(0.62f, 0.88f), new Vector2(0.52f, 0.88f));
+                        float label = Poly(p, new Vector2(0.25f, 0.20f), new Vector2(0.75f, 0.20f), new Vector2(0.75f, 0.47f), new Vector2(0.25f, 0.47f));
+                        return Mathf.Max(Mathf.Min(Mathf.Max(body, -shutter), tab), -label);
+                    };
                 case UiIcon.Import:
                     return p => Mathf.Min(Mathf.Min(Cap(p, new Vector2(0.14f, 0.12f), new Vector2(0.86f, 0.12f), 0.05f),
                                           Mathf.Min(Cap(p, new Vector2(0.14f, 0.12f), new Vector2(0.14f, 0.34f), 0.05f), Cap(p, new Vector2(0.86f, 0.12f), new Vector2(0.86f, 0.34f), 0.05f))),
@@ -509,6 +512,27 @@ namespace CardboardPets.Core
             var r = new Rect(x, 8f, w, h);
             GUI.Label(r, text, bannerStyle);
             AddBlock(new Rect(r.x - 4f, r.y - 4f, r.width + 8f, r.height + 8f));
+        }
+
+        static GUIStyle topTabStyle;
+
+        /// <summary>
+        /// Dos pestañas grandes bajo la etiqueta de arriba, bien a la vista. Devuelve la que se acaba de pulsar (0 o 1)
+        /// si no era la activa, o -1.
+        /// </summary>
+        public static int TopTabs(float W, string first, string second, int active, out Rect secondRect)
+        {
+            EnsureStyles();
+            if (topTabStyle == null) topTabStyle = new GUIStyle(GUI.skin.button) { fontSize = 17, fontStyle = FontStyle.Bold };
+            const float w = 168f, h = 38f, y = 42f;
+            float x = Mathf.Max((W - w * 2f - 4f) * 0.5f, 10f + 335f * UiTheme.PanelOpenAmount);
+            var a = new Rect(x, y, w, h);
+            secondRect = new Rect(x + w + 4f, y, w, h);
+            AddBlock(new Rect(x - 4f, y - 4f, w * 2f + 12f, h + 8f));
+            int picked = -1;
+            if (GUI.Toggle(a, active == 0, first, topTabStyle) && active != 0) picked = 0;
+            if (GUI.Toggle(secondRect, active == 1, second, topTabStyle) && active != 1) picked = 1;
+            return picked;
         }
 
         // ------------------------------------------------------------------ Esquina superior derecha: tamaño de la interfaz

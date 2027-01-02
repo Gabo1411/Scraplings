@@ -244,6 +244,7 @@ namespace CardboardPets.Table
             pos = ClearSpot(pos, actor.WorldWidth * DecorationRoom);
             actors.Add(actor);
             actor.SpawnAt(pos, arrived);
+            if (arrived) { newcomer = actor; newcomerTime = NewcomerSeconds; greeted.Clear(); }
             if (arrived) SmokePuff.Spawn(new Vector3(pos.x, SurfaceY + 0.4f, pos.y), 1f);
             return actor;
         }
@@ -335,8 +336,9 @@ namespace CardboardPets.Table
 
         public Vector2 PickWanderTarget(CreatureActor who)
         {
+            var kind = who.Character.Kind;
             // Si hay una pelota en la mesa, a veces van hacia ella (a jugar).
-            if (BallOnTable && Random.value < 0.45f)
+            if (BallOnTable && Random.value < who.Character.BallSeek)
             {
                 Vector2 bg = ball.Ground;
                 Vector2 away = who.Ground - bg;
@@ -348,11 +350,23 @@ namespace CardboardPets.Table
             float x0 = r.xMin + margin, x1 = Mathf.Max(x0, r.xMax - margin);
             float y0 = r.yMin + margin, y1 = Mathf.Max(y0, r.yMax - margin);
 
+            // La cariñosa busca compañía y la curiosa, algo que mirar.
+            if (kind == Personality.Affectionate && Random.value < 0.7f && TryPickBeside(who, RandomOther(who), out Vector2 friend)) return friend;
+            if (kind == Personality.Curious && Random.value < 0.65f && TryPickSight(who, out Vector2 sight)) return sight;
+
+            bool loner = kind == Personality.Shy || kind == Personality.Grumpy;            // prefieren donde no hay nadie
+            bool homebody = kind == Personality.Calm || kind == Personality.Sleepy;        // paseos cortos
+
             Vector2 best = who.Ground;
             float bestScore = float.MinValue;
-            for (int i = 0; i < 6; i++)
+            for (int i = 0; i < (loner ? 16 : 6); i++)
             {
                 var cand = new Vector2(Random.Range(x0, x1), Random.Range(y0, y1));
+                if (homebody)
+                {
+                    cand = who.Ground + Random.insideUnitCircle * 3f;
+                    cand = new Vector2(Mathf.Clamp(cand.x, x0, x1), Mathf.Clamp(cand.y, y0, y1));
+                }
                 float score = 1000f;
                 foreach (var o in actors)
                     if (o != null && o != who) score = Mathf.Min(score, Vector2.Distance(cand, o.Ground));
@@ -361,6 +375,79 @@ namespace CardboardPets.Table
             }
             return best;
         }
+
+        CreatureActor RandomOther(CreatureActor who)
+        {
+            var others = new List<CreatureActor>();
+            foreach (var o in actors) if (o != null && o != who && o.IsStanding) others.Add(o);
+            return others.Count > 0 ? others[Random.Range(0, others.Count)] : null;
+        }
+
+        /// <summary>Un sitio libre al lado de otra criatura.</summary>
+        bool TryPickBeside(CreatureActor who, CreatureActor other, out Vector2 spot)
+        {
+            spot = default;
+            if (other == null) return false;
+            return TryPickNear(who, other.Ground, (who.HalfWidth + other.HalfWidth) * 0.9f + 0.2f, out spot);
+        }
+
+        /// <summary>Algo que mirar: la recién llegada o una decoración.</summary>
+        bool TryPickSight(CreatureActor who, out Vector2 spot)
+        {
+            spot = default;
+            if (newcomerTime > 0f && newcomer != null && newcomer != who) return TryPickBeside(who, newcomer, out spot);
+            if (decorations.Count == 0) return false;
+            var d = decorations[Random.Range(0, decorations.Count)];
+            if (d == null || d.Held || d.Trashed) return false;
+            return TryPickNear(who, d.Ground, d.HalfWidth + who.WorldWidth * DecorationRoom + 0.3f, out spot);
+        }
+
+        /// <summary>Un punto a cierta distancia de otro, por el lado desde el que se llega, dentro del tapete y con paso libre.</summary>
+        bool TryPickNear(CreatureActor who, Vector2 center, float distance, out Vector2 spot)
+        {
+            Vector2 from = who.Ground - center;
+            from = from.sqrMagnitude > 1e-4f ? from.normalized : Vector2.down;
+            spot = center + from * distance;
+            Rect r = MatRect;
+            spot = new Vector2(Mathf.Clamp(spot.x, r.xMin + 0.3f, r.xMax - 0.3f), Mathf.Clamp(spot.y, r.yMin + 0.3f, r.yMax - 0.3f));
+            return PathClear(who.Ground, spot, who.WorldWidth * DecorationRoom);
+        }
+
+        /// <summary>Lo que cada personalidad hace por su cuenta además de pasear: apartarse, encararse o saludar a la nueva.</summary>
+        void TickManners(float dt)
+        {
+            newcomerTime = Mathf.Max(0f, newcomerTime - dt);
+            foreach (var a in actors)
+            {
+                if (a == null || a.Asleep || a.Attentive || a.CurrentMode != CreatureActor.Mode.Idle) continue;
+                var kind = a.Character.Kind;
+
+                if (kind == Personality.Shy)
+                {
+                    foreach (var o in actors)
+                        if (o != null && o != a && o.IsStanding && Vector2.Distance(o.Ground, a.Ground) < a.HalfWidth + o.HalfWidth + 1.1f)
+                        { a.Flee(o.Ground); break; }
+                }
+                else if (kind == Personality.Grumpy && a.CanStartBehavior)
+                {
+                    foreach (var o in actors)
+                        if (o != null && o != a && o.IsStanding && !o.Attentive && o.HitImmunity <= 0f &&
+                            Vector2.Distance(o.Ground, a.Ground) < a.HalfWidth + o.HalfWidth + 0.45f && Random.value < 1.2f * dt)
+                        { a.BeginCharge(o); break; }
+                }
+                else if (kind == Personality.Curious && a.CanStartBehavior && newcomerTime > 0f && newcomer != null && newcomer != a &&
+                         newcomer.IsStanding && !greeted.Contains(a))
+                {
+                    greeted.Add(a);
+                    a.BeginVisit(newcomer);
+                }
+            }
+        }
+
+        const float NewcomerSeconds = 25f;
+        CreatureActor newcomer;                                        // la última que llegó del taller, mientras es novedad
+        float newcomerTime;
+        readonly HashSet<CreatureActor> greeted = new HashSet<CreatureActor>();
 
         /// <summary>Empuja suavemente a las criaturas que se amontonan.</summary>
         void Separate(float dt)
@@ -441,6 +528,7 @@ namespace CardboardPets.Table
             SeparateFromDecorations(dt);
             TickToys(dt);
             TickBehaviors(dt);
+            TickManners(dt);
             TickSleep(dt);
             RespawnFallen();
             TickBin(dt);
@@ -752,7 +840,7 @@ namespace CardboardPets.Table
             if (files.Count == 0)
             {
                 string add = WebBridge.IsWeb ? "o trae los que te manden con <b>Elegir archivo</b>." : "o pon aquí los archivos que te manden (icono de carpeta).";
-                GUI.Label(list, "Todavía no hay archivos .scrapling.\nGuarda una criatura con <b>Compartir</b> en su ficha,\n" + add, filesEmpty);
+                GUI.Label(list, "Todavía no hay archivos .scrapling.\nGuarda una criatura con <b>Guardar</b> en su ficha,\n" + add, filesEmpty);
             }
             else
             {
@@ -1074,7 +1162,7 @@ namespace CardboardPets.Table
                 }
 
                 // Una criatura que está al lado de la pelota, a veces la patea.
-                if (onTable && a.CanKick && Vector2.Distance(a.Ground, ball.Ground) < a.HalfWidth + BallToy.Radius + 0.55f && Random.value < 1.4f * dt)
+                if (onTable && a.CanKick && Vector2.Distance(a.Ground, ball.Ground) < a.HalfWidth + BallToy.Radius + 0.55f && Random.value < 1.4f * a.Character.KickRate * dt)
                     a.BeginKick(ball.Ground);
             }
         }
@@ -1093,10 +1181,19 @@ namespace CardboardPets.Table
             foreach (var a in actors)
             {
                 if (a == null) continue;
-                if (sleepTime) { if (a.CanFallAsleep && Random.value < SleepChancePerSecond * dt) a.FallAsleep(); }
-                else if (a.Asleep && !a.WakePending) a.WakeUp(Random.Range(0.1f, 1.4f));        // despiertan de a una, no todas juntas
+                if (sleepTime)
+                {
+                    if (a.Napping) a.EndNapTimer();                       // anocheció durante la siesta: sigue de largo
+                    if (a.CanFallAsleep && Random.value < SleepChancePerSecond * a.Character.SleepRate * dt) a.FallAsleep();
+                }
+                else if (a.Asleep && !a.Napping && !a.WakePending) a.WakeUp(Random.Range(0.1f, 1.4f));        // despiertan de a una, no todas juntas
+                else if (a.Character.Kind == Personality.Sleepy && a.CanFallAsleep && Random.value < NapsPerSecond * dt)
+                    a.Nap(Random.Range(9f, 18f));
             }
         }
+
+        /// <summary>Probabilidad por segundo de que una dormilona quieta se eche una siesta de día (una cada 40 s, más o menos).</summary>
+        const float NapsPerSecond = 0.025f;
 
         /// <summary>Herramienta de pruebas: agarra a la primera criatura dormida y la despierta de golpe (para ver el susto).</summary>
         public void DebugStartle()
@@ -1139,7 +1236,7 @@ namespace CardboardPets.Table
                 if (a == null) continue;
 
                 if (a.ChargeImpact) { a.ChargeImpact = false; ResolveCharge(a); continue; }
-                if (!a.CanStartBehavior || Random.value >= BehaviorChance * dt) continue;
+                if (!a.CanStartBehavior || Random.value >= BehaviorChance * a.Character.BehaviorRate * dt) continue;
 
                 // Con quién: otra criatura de pie, ni muy pegada ni muy lejos.
                 var others = new List<CreatureActor>();
@@ -1152,7 +1249,7 @@ namespace CardboardPets.Table
                 if (others.Count == 0) continue;
 
                 var target = others[Random.Range(0, others.Count)];
-                if (Random.value < 0.45f) a.BeginCharge(target); else a.BeginVisit(target);
+                if (Random.value < a.Character.ChargeShare) a.BeginCharge(target); else a.BeginVisit(target);
             }
         }
 
@@ -1181,7 +1278,7 @@ namespace CardboardPets.Table
             foreach (var o in actors)
                 if (o != null && o != kicker && o.IsStanding && !o.Attentive && Vector2.Distance(o.Ground, from) > 2.5f) targets.Add(o);
 
-            if (targets.Count > 0 && Random.value < 0.6f)
+            if (targets.Count > 0 && Random.value < kicker.Character.AimAtOthers)
             {
                 target = targets[Random.Range(0, targets.Count)].Ground + Random.insideUnitCircle * 0.3f;
                 aimed = true;                                  // se la tira a otra criatura: más fuerte, para que llegue con ganas
@@ -1416,7 +1513,7 @@ namespace CardboardPets.Table
             if (sp.z <= 0f) return;
             Vector2 anchor = new Vector2(sp.x / s, (Screen.height - sp.y) / s);
 
-            const float w = 252f, h = 112f;
+            const float w = 252f, h = 134f;
             var r = new Rect(Mathf.Clamp(anchor.x - w * 0.5f, 10f, Mathf.Max(10f, gs.x - w - 10f)),
                              Mathf.Clamp(anchor.y - h - 20f, 50f, Mathf.Max(50f, gs.y - h - 70f)), w, h);
             GUI.Box(r, GUIContent.none);
@@ -1433,14 +1530,20 @@ namespace CardboardPets.Table
             selected.Data.Name = UiTheme.NameField(nameRect, selected.Data.Name, WebBridge.Safe("Ponle un nombre…"), 20, "cardName");
             if (nameRect.Contains(Event.current.mousePosition)) UiKit.Hint("Escribe para cambiar el nombre");
 
-            // Tres iconos: editar, compartir y borrar (la ayuda de cada uno sale en la barra de abajo).
+            // Su personalidad (se cambia al editarla).
+            var traitRect = new Rect(r.x + 12f, r.y + 51f, w - 24f, 22f);
+            GUI.Label(traitRect, WebBridge.Safe(selected.Character.Name), UiTheme.Centered);
+            if (traitRect.Contains(Event.current.mousePosition))
+                UiKit.Hint(WebBridge.Safe($"<b>{selected.Character.Name}</b>: {selected.Character.Habits}. Se cambia al editarla."));
+
+            // Tres iconos: editar, guardar y borrar (la ayuda de cada uno sale en la barra de abajo).
             float bw = (w - 24f - 12f) / 3f;
-            var edit = new Rect(r.x + 12f, r.y + 58f, bw, 40f);
-            var share = new Rect(edit.xMax + 6f, edit.y, bw, 40f);
-            var del = new Rect(share.xMax + 6f, edit.y, bw, 40f);
-            if (UiKit.IconButton(edit, UiIcon.Pencil, false, "<b>Editar</b>: pintura, accesorios y nombre (o doble clic)", "E")) EditCreature(selected);
-            if (UiKit.IconButton(share, UiIcon.Share, false, WebBridge.IsWeb ? "<b>Compartir</b>: descarga el archivo <b>.scrapling</b> para respaldarla o mandarla"
-                                                                             : "<b>Compartir</b>: guarda la criatura como archivo <b>.scrapling</b> para respaldarla o mandarla")) SaveFile(selected);
+            var edit = new Rect(r.x + 12f, r.y + 80f, bw, 40f);
+            var keep = new Rect(edit.xMax + 6f, edit.y, bw, 40f);
+            var del = new Rect(keep.xMax + 6f, edit.y, bw, 40f);
+            if (UiKit.IconButton(edit, UiIcon.Pencil, false, "<b>Editar</b>: pintura, accesorios, nombre y personalidad (o doble clic)", "E")) EditCreature(selected);
+            if (UiKit.IconButton(keep, UiIcon.Save, false, WebBridge.IsWeb ? "<b>Guardar</b>: descarga el archivo <b>.scrapling</b> para respaldarla o mandarla"
+                                                                             : "<b>Guardar</b>: crea el archivo <b>.scrapling</b> de la criatura para respaldarla o mandarla")) SaveFile(selected);
             if (UiKit.IconButton(del, UiIcon.Trash, false, "<b>Borrar</b>: se va al cesto y no se puede recuperar"))
             {
                 var target = selected;

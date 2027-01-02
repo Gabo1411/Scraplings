@@ -77,6 +77,38 @@ namespace CardboardPets.Painting
             return layer;
         }
 
+        /// <summary>
+        /// Pasa una capa de pintura de un encuadre a otro: al recortar una pieza la textura abarca menos, y así cada
+        /// punto del cartón conserva su color. Cada rectángulo es la zona de la forma que cubre la textura.
+        /// </summary>
+        public static Color32[] Reframe(Color32[] layer, int size, Rect from, Rect to)
+        {
+            float fromSide = Mathf.Max(from.width, from.height, 1e-4f), toSide = Mathf.Max(to.width, to.height, 1e-4f);
+            var result = new Color32[layer.Length];
+            for (int y = 0; y < size; y++)
+            {
+                float v = (to.yMin + (y + 0.5f) / size * toSide - from.yMin) / fromSide * size - 0.5f;
+                int y0 = Mathf.Clamp(Mathf.FloorToInt(v), 0, size - 1), y1 = Mathf.Min(y0 + 1, size - 1);
+                float ty = Mathf.Clamp01(v - y0);
+                for (int x = 0; x < size; x++)
+                {
+                    float u = (to.xMin + (x + 0.5f) / size * toSide - from.xMin) / fromSide * size - 0.5f;
+                    int x0 = Mathf.Clamp(Mathf.FloorToInt(u), 0, size - 1), x1 = Mathf.Min(x0 + 1, size - 1);
+                    float tx = Mathf.Clamp01(u - x0);
+                    Color32 a = layer[y0 * size + x0], b = layer[y0 * size + x1], c = layer[y1 * size + x0], d = layer[y1 * size + x1];
+                    float wa = (1f - tx) * (1f - ty) * a.a, wb = tx * (1f - ty) * b.a, wc = (1f - tx) * ty * c.a, wd = tx * ty * d.a;
+                    float alpha = wa + wb + wc + wd;
+                    if (alpha < 0.5f) continue;
+                    result[y * size + x] = new Color32(                      // el color pesa según cuánto hay pintado
+                        (byte)((a.r * wa + b.r * wb + c.r * wc + d.r * wd) / alpha + 0.5f),
+                        (byte)((a.g * wa + b.g * wb + c.g * wc + d.g * wd) / alpha + 0.5f),
+                        (byte)((a.b * wa + b.b * wb + c.b * wc + d.b * wd) / alpha + 0.5f),
+                        (byte)Mathf.Min(255f, alpha + 0.5f));
+                }
+            }
+            return result;
+        }
+
         public static Color32 Compose(Color32 b, Color32 p)
         {
             if (p.a == 0) return b;

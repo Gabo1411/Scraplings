@@ -9,6 +9,7 @@ namespace CardboardPets.Core
     {
         public string Id = System.Guid.NewGuid().ToString("N");     // identifica la criatura en el guardado
         public string Name;
+        public Personality Personality;  // None = todavía no tiene: la mesa le pone la que propone su silueta
         public Vector2[] Polygon;        // CCW, base en y=0, centrada en x, dimensión mayor = CreatureStore.StandardSize
         public Texture2D Face;           // textura del frente (null = cartón liso)
         public float Thickness = 0.25f;

@@ -28,6 +28,8 @@ namespace CardboardPets.Table
         public const float Gravity = 22f;
 
         public CreatureData Data { get; private set; }
+        /// <summary>Cómo se mueve y qué le gusta hacer, según su personalidad.</summary>
+        public Temperament Character { get; private set; }
         public Mode CurrentMode { get; private set; }
         public Vector2 Ground;                     // posición en la mesa (X, Z)
         public float Lift;                         // altura sobre la superficie
@@ -152,14 +154,16 @@ namespace CardboardPets.Table
             BuildZzz();
             BuildExclaim();
 
-            // "Personalidad" mínima derivada de la forma y un poco de azar.
+            // Cómo salta lo marca su personalidad, con un poco de azar para que dos iguales no vayan al compás.
+            data.Personality = Personalities.Resolve(data.Personality, data.Polygon);
+            Character = Personalities.Of(data.Personality);
             float m = Mathf.Max(WorldWidth, WorldHeight);
-            float speed = Random.Range(0.85f, 1.15f);
-            hopDuration = 0.5f / speed;
-            hopLength = 0.5f * m;
-            hopHeight = 0.22f * m;
+            float speed = Random.Range(0.9f, 1.1f);
+            hopDuration = 0.5f * Character.HopTime / speed;
+            hopLength = 0.5f * m * Character.HopLength;
+            hopHeight = 0.22f * m * Character.HopHeight;
             float aspect = WorldWidth / Mathf.Max(WorldHeight, 0.01f);
-            tilt = Mathf.Lerp(16f, 7f, Mathf.InverseLerp(0.5f, 1.5f, aspect));
+            tilt = Mathf.Lerp(16f, 7f, Mathf.InverseLerp(0.5f, 1.5f, aspect)) * Character.Tilt;
             rollSign = Random.value < 0.5f ? -1f : 1f;
         }
 
@@ -250,7 +254,9 @@ namespace CardboardPets.Table
             lean = 0f;
             heldWake = 0f;
             // Al agarrarla puede despertarse del susto; si no, sigue dormida colgando de la mano.
-            if (Asleep && Random.value < WakeOnGrabChance) WakeUp();
+            if (Asleep) { if (Random.value < WakeOnGrabChance * Character.WakeRate) WakeUp(); }
+            else if (Character.Kind == Personality.Shy) Startle();          // a una tímida la asusta que la levanten
+            heldTime = 0f;
             visitExcite = 0; ChargeTarget = null; ChargeImpact = false;
             heldLift = lift;
             heldTarget = Ground;
@@ -410,7 +416,9 @@ namespace CardboardPets.Table
             {
                 var pa = Data.Accessories[i];
                 if (pa.Data == null || pa.Data.Polygon == null || pa.Data.Polygon.Length < 3) continue;
-                var ahull = PolygonUtils.ConvexHull(new List<Vector2>(pa.Data.Polygon), 20);
+                var all = new List<Vector2>();
+                foreach (var outline in pa.Data.Outlines()) all.AddRange(outline);
+                var ahull = PolygonUtils.ConvexHull(all, 20);
                 if (ahull.Count < 3) continue;
                 var amesh = CardboardMeshBuilder.Build(ahull, Mathf.Max(pa.Data.Thickness, 0.04f), 1f);
                 var ago = new GameObject("AccessoryHull" + i);
@@ -658,6 +666,7 @@ namespace CardboardPets.Table
             if (delay > 0f) { wakeDelay = delay; return; }
             Asleep = false;
             wakeDelay = -1f;
+            napLeft = 0f;
             if (CurrentMode == Mode.Held) Startle();                 // se despierta en la mano: del susto pega un brinco
             if (CurrentMode == Mode.Drowsy)
             {
@@ -775,8 +784,28 @@ namespace CardboardPets.Table
             return tex;
         }
 
+        // ---- siestas: dormirse un rato de día (las dormilonas)
+
+        float napLeft;
+        /// <summary>Duerme una siesta: se despertará sola al terminar.</summary>
+        public bool Napping => napLeft > 0f;
+
+        public void Nap(float seconds)
+        {
+            FallAsleep();
+            napLeft = seconds;
+        }
+
+        /// <summary>La siesta se convierte en sueño de noche: ya no despierta sola.</summary>
+        public void EndNapTimer() { napLeft = 0f; }
+
         void TickWake(float dt)
         {
+            if (napLeft > 0f && CurrentMode != Mode.Held)
+            {
+                napLeft -= dt;
+                if (napLeft <= 0f) { napLeft = 0f; WakeUp(); }
+            }
             if (wakeDelay < 0f) return;
             wakeDelay -= dt;
             if (wakeDelay <= 0f) { wakeDelay = -1f; WakeUp(); }
@@ -1023,6 +1052,36 @@ namespace CardboardPets.Table
             BeginHopState();
         }
 
+        // ---- apartarse (las tímidas)
+
+        /// <summary>Se aleja a saltitos de un punto. No hace nada si no está quieta.</summary>
+        public void Flee(Vector2 from)
+        {
+            if (CurrentMode != Mode.Idle || Asleep || attentive) return;
+            Vector2 away = Ground - from;
+            away = away.sqrMagnitude > 1e-4f ? away.normalized : Vector2.right;
+            Rect r = ctx.MatRect;
+            float margin = Mathf.Max(0.3f, HalfWidth + 0.2f);
+            Vector2 best = Ground;
+            // Primero en dirección contraria; contra el borde del tapete, de costado.
+            foreach (float angle in new[] { 0f, 75f, -75f, 120f, -120f })
+            {
+                Vector2 dir = Quaternion.Euler(0f, 0f, angle) * away;
+                Vector2 to = Ground + dir * 2.4f;
+                to = new Vector2(Mathf.Clamp(to.x, r.xMin + margin, Mathf.Max(r.xMin + margin, r.xMax - margin)),
+                                 Mathf.Clamp(to.y, r.yMin + margin, Mathf.Max(r.yMin + margin, r.yMax - margin)));
+                if ((to - from).sqrMagnitude <= (best - from).sqrMagnitude || !ctx.CanLeap(Ground, to, this)) continue;
+                best = to;
+                if ((best - Ground).magnitude > 1.5f) break;
+            }
+            if ((best - Ground).magnitude < 0.3f) return;
+            visitExcite = 0; visitTarget = null;
+            blockedT = 0f;
+            singleHop = false;
+            hopTarget = best;
+            BeginNextHop();
+        }
+
         // ---- juguetes: patear la pelota
 
         /// <summary>Segundos hasta que pueda volver a patear (para que no sea una metralleta).</summary>
@@ -1110,12 +1169,13 @@ namespace CardboardPets.Table
 
         void TickIdle(float dt)
         {
-            idleTimer -= dt;
+            idleTimer -= dt * Character.PauseRate;
             squash = 1f + 0.025f * Mathf.Sin(time * 2.4f);
             landSquash = Mathf.MoveTowards(landSquash, 0f, dt * 1.5f);
             Lift = 0f;
             roll = Mathf.SmoothDamp(roll, attentive ? 0f : 2.5f * Mathf.Sin(time * 1.3f), ref rollVel, 0.15f, Mathf.Infinity, dt);
-            yawTurn = Mathf.SmoothDamp(yawTurn, attentive ? AttentionYaw : 0f, ref yawVel, 0.25f, Mathf.Infinity, dt);
+            float look = Character.Kind == Personality.Curious ? 34f * Mathf.Sin(time * 1.4f) : 0f;    // la curiosa mira a los lados
+            yawTurn = Mathf.SmoothDamp(yawTurn, attentive ? AttentionYaw : look, ref yawVel, 0.25f, Mathf.Infinity, dt);
 
             if (attentive) return;                                       // quieta mientras tiene la ficha abierta (dormida, no se cae)
             if (Asleep) { BeginDrowsy(0.5f); return; }                 // la soltaron dormida: se vuelve a caer
@@ -1139,7 +1199,7 @@ namespace CardboardPets.Table
         void StartWander()
         {
             blockedT = 0f;
-            if (Random.value < 0.2f)
+            if (Random.value < Character.JoyHop)
             {
                 // salto en el lugar, como quien se emociona
                 singleHop = true;
@@ -1222,15 +1282,61 @@ namespace CardboardPets.Table
             float swing = Mathf.Clamp(-Vector2.Dot(gVel, CameraRight()) * 4f, -28f, 28f) + 2.5f * Mathf.Sin(time * 3.4f);
             if (Asleep) swing = swing * 1.5f + 7f * Mathf.Sin(time * 1.1f);             // dormida cuelga floja, balanceándose
             swing += Mathf.Sin(time * 48f) * 18f * startleK * startleK;                 // se sacude de susto
-            roll = Mathf.SmoothDamp(roll, swing, ref rollVel, startledT > 0f ? 0.03f : Asleep ? 0.22f : 0.1f, Mathf.Infinity, dt);
             float sq = Asleep ? 1.0f + 0.03f * Mathf.Sin(time * 1.6f) : 1.06f + 0.02f * Mathf.Sin(time * 10f);
+            float turn = 0f, smooth = startledT > 0f ? 0.03f : Asleep ? 0.22f : 0.1f;
+            heldTime += dt;
+            if (!Asleep) HeldManners(ref swing, ref sq, ref turn, ref smooth);
+            roll = Mathf.SmoothDamp(roll, swing, ref rollVel, smooth, Mathf.Infinity, dt);
             if (startledT > 0f) sq += 0.32f * startleK * (0.65f + 0.35f * Mathf.Sin(time * 36f));   // se estira de golpe
             squash = Mathf.Lerp(squash, sq, (startledT > 0f ? 30f : 10f) * dt);
             landSquash = 0f;
-            yawTurn = Mathf.SmoothDamp(yawTurn, 0f, ref yawVel, 0.2f, Mathf.Infinity, dt);
+            yawTurn = Mathf.SmoothDamp(yawTurn, turn, ref yawVel, 0.2f, Mathf.Infinity, dt);
 
             // Dormida en la mano: de a poco puede despertarse.
-            if (Asleep && Random.value < WakeWhileHeldPerSecond * dt) WakeUp();
+            if (Asleep && Random.value < WakeWhileHeldPerSecond * Character.WakeRate * dt) WakeUp();
+        }
+
+        float heldTime;
+
+        /// <summary>Cómo se porta mientras la sostienen: balanceo, estirones y hacia dónde mira, según su personalidad.</summary>
+        void HeldManners(ref float swing, ref float stretch, ref float turn, ref float smooth)
+        {
+            switch (Character.Kind)
+            {
+                case Personality.Calm:                                             // se deja llevar
+                    swing *= 0.35f;
+                    stretch = 1.03f;
+                    break;
+                case Personality.Playful:                                          // se menea contenta
+                    swing += 13f * Mathf.Sin(time * 9f);
+                    stretch += 0.08f * Mathf.Sin(time * 18f);
+                    smooth = 0.05f;
+                    break;
+                case Personality.Mischievous:                                      // forcejea a tirones
+                    float tug = Mathf.Clamp01(Mathf.Sin(time * 2.6f) * 2f);
+                    swing += 30f * tug * Mathf.Sin(time * 19f);
+                    stretch += 0.1f * tug * Mathf.Sin(time * 38f);
+                    turn = 35f * tug * Mathf.Sin(time * 9f);
+                    smooth = 0.03f;
+                    break;
+                case Personality.Affectionate:                                     // se calma enseguida
+                    swing *= Mathf.Lerp(1f, 0.15f, heldTime / 1.2f);
+                    stretch += 0.035f * Mathf.Sin(time * 4f);
+                    break;
+                case Personality.Shy:                                              // tiembla
+                    swing = swing * 0.6f + 6f * Mathf.Sin(time * 44f);
+                    stretch = 0.93f + 0.02f * Mathf.Sin(time * 40f);
+                    smooth = 0.02f;
+                    break;
+                case Personality.Curious:                                          // mira para todos lados
+                    turn = 55f * Mathf.Sin(time * 2.1f);
+                    break;
+                case Personality.Grumpy:                                           // se sacude enfadada, a rachas
+                    bool fuss = Mathf.Sin(time * 3.1f) > 0.45f;
+                    if (fuss) { swing += 22f * Mathf.Sign(Mathf.Sin(time * 26f)); smooth = 0.03f; }
+                    stretch = fuss ? 0.9f : 1f;
+                    break;
+            }
         }
 
         void TickFalling(float dt)

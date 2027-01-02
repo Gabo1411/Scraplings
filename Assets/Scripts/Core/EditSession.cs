@@ -51,12 +51,13 @@ namespace CardboardPets.Core
 
         /// <summary>Guarda los cambios en la criatura editada. Devuelve false si no hay edición en curso.</summary>
         public static bool Apply(string name, Texture2D newFace, Color32[] layer, int layerSize,
-                                 IEnumerable<PlacedAccessory> placed, float editSize)
+                                 IEnumerable<PlacedAccessory> placed, float editSize, Personality personality = Personality.None)
         {
             var d = Editing;
             if (d == null) return false;
 
             d.Name = string.IsNullOrWhiteSpace(name) ? CreatureStore.DefaultName : name.Trim();
+            if (personality != Personality.None) d.Personality = personality;
 
             if (d.Face != null && d.Face != newFace)
             {

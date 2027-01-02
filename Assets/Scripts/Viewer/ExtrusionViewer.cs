@@ -25,6 +25,7 @@ namespace CardboardPets.Viewer
         Material plainMat, edgeMat, paintedMat;
 
         List<Vector2> source;
+        List<Vector2[]> sourceHoles, sourceParts;
         int polyCount, triCount, vertCount;
         string status = "";
 
@@ -88,8 +89,18 @@ namespace CardboardPets.Viewer
                 status = "Figura inválida: " + err;
                 return;
             }
-            source = PolygonUtils.NormalizeToBase(clean, creatureSize);
+            source = PolygonUtils.NormalizeShapeToBase(clean, ActiveWork.Holes, ActiveWork.Parts, creatureSize, out sourceHoles, out sourceParts);
             Rebuild();
+        }
+
+        /// <summary>Qué parte de la figura abarca la pintura de un accesorio (si se recortó después de pintarlo, menos o más).</summary>
+        Rect PaintUv()
+        {
+            Rect area = AccessoryDraft.PaintArea;
+            if (!ActiveWork.IsAccessory || !ActiveWork.HasShape || !ActiveWork.HasPaint || area.width <= 0f) return default;
+            Rect from = PolygonUtils.Bounds(ActiveWork.Shape, ActiveWork.Parts), to = PolygonUtils.Bounds(source, sourceParts);
+            float k = to.width / Mathf.Max(from.width, 1e-4f);
+            return new Rect(to.min + (area.min - from.min) * k, area.size * k);
         }
 
         Material FrontMaterial()
@@ -113,7 +124,7 @@ namespace CardboardPets.Viewer
             }
             if (mesh != null) Destroy(mesh);
 
-            mesh = CardboardMeshBuilder.Build(source, thickness);
+            mesh = CardboardMeshBuilder.Build(source, thickness, uvArea: PaintUv(), holes: sourceHoles, parts: sourceParts);
             creature.GetComponent<MeshFilter>().sharedMesh = mesh;
             // Submeshes: 0 frente (pintura si existe), 1 canto, 2 dorso liso.
             creature.GetComponent<MeshRenderer>().sharedMaterials = new[] { FrontMaterial(), edgeMat, plainMat };
